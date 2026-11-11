@@ -1,0 +1,252 @@
+"""PPO 自博弈训练。
+
+    python train.py --hours 1                 训练 1 小时，结果写到 runs/demo/
+    python train.py --hours 12 --resume       从 runs/demo/latest.pt 接着训练
+    tensorboard --logdir runs                 查看曲线
+
+每轮由多个进程各打若干整局比赛（对手：当前自己 / 历史快照 / 规则基线），
+主进程在 GPU（有的话）上做 PPO 更新。best.pt 是对规则基线胜率（其次分差）最高的模型。
+"""
+import argparse
+import csv
+import multiprocessing as mp
+import os
+import random
+import time
+
+import numpy as np
+import torch
+
+from worldsense.baselines import NAMES, make
+from worldsense.match import Match, play
+from worldsense.model import Net, NetPolicy
+from worldsense.obs import encode, encode_mask, to_real
+
+GAMMA, LAMBDA = 0.997, 0.95
+CLIP, ENT_COEF, VF_COEF = 0.2, 0.01, 0.5
+LR, EPOCHS, MINIBATCH = 3e-4, 4, 4096
+REWARD_SCALE, WIN_BONUS = 200.0, 1.0
+P_SELF, P_SNAPSHOT = 0.5, 0.2   # 其余对规则基线
+MAX_SNAPSHOTS = 20
+
+
+def _net(state):
+    net = Net()
+    net.load_state_dict(state)
+    return net.eval()
+
+
+def collect(args):
+    """打 n_games 整局，返回学习方每条决策序列的 (obs, mask, act, logp, val, rew)。"""
+    state, snapshots, n_games, seed = args
+    torch.set_num_threads(1)
+    rng = random.Random(seed)
+    nets = [_net(state)] + [_net(s) for s in snapshots]
+
+    games = []
+    for g in range(n_games):
+        u = rng.random()
+        side = rng.randrange(2)
+        ctrl = [0, 0]  # 每队的控制者：网络下标，或规则基线策略
+        if u >= P_SELF:
+            if u < P_SELF + P_SNAPSHOT and snapshots:
+                ctrl[1 - side] = rng.randrange(1, len(nets))
+            else:
+                ctrl[1 - side] = make(rng.choice(NAMES), rng.randrange(1 << 30))
+        games.append({"m": Match(seed=rng.randrange(1 << 30)), "ctrl": ctrl,
+                      "traj": {t: [] for t in (0, 1) if ctrl[t] == 0}, "diff": [0, 0]})
+
+    def diff(sim, t):
+        s = sim.scores()
+        return s[t] - s[1 - t]
+
+    out, live = [], games
+    while live:
+        req = []
+        for g in live:
+            m = g["m"]
+            m.run()
+            for t in m.pending():
+                if isinstance(g["ctrl"][t], int):
+                    req.append((g, t))
+                else:
+                    m.assign(t, g["ctrl"][t](m.sim, t))
+        for k in range(len(nets)):
+            batch = [(g, t) for g, t in req if g["ctrl"][t] == k]
+            if not batch:
+                continue
+            obs = np.stack([encode(g["m"].sim, t) for g, t in batch])
+            msk = np.stack([encode_mask(g["m"].sim, t) for g, t in batch])
+            with torch.no_grad():
+                logits, val = nets[k](torch.from_numpy(obs), torch.from_numpy(msk))
+                dist = torch.distributions.Categorical(logits=logits)
+                act = dist.sample()
+                logp = dist.log_prob(act)
+            for i, (g, t) in enumerate(batch):
+                sim = g["m"].sim
+                g["m"].assign(t, to_real(t, int(act[i])))
+                if k:
+                    continue
+                traj, d = g["traj"][t], diff(sim, t)
+                if traj:
+                    traj[-1][5] = (d - g["diff"][t]) / REWARD_SCALE
+                g["diff"][t] = d
+                traj.append([obs[i], msk[i], int(act[i]), float(logp[i]), float(val[i]), 0.0])
+        for g in live:
+            sim = g["m"].sim
+            if not sim.done:
+                continue
+            for t, traj in g["traj"].items():
+                if traj:
+                    d = diff(sim, t)
+                    traj[-1][5] = (d - g["diff"][t]) / REWARD_SCALE + WIN_BONUS * np.sign(d)
+                    out.append(tuple(np.array(x) for x in zip(*traj)))
+        live = [g for g in live if not g["m"].sim.done]
+    return out
+
+
+def evaluate(args):
+    """对一个规则基线打 n 局（红蓝各半），返回 (基线名, 胜, 平, 平均分差)。"""
+    state, name, n, seed = args
+    torch.set_num_threads(1)
+    policy = NetPolicy(_net(state))
+    wins = draws = total = 0
+    for i in range(n):
+        side = i % 2
+        pols = [None, None]
+        pols[side], pols[1 - side] = policy, make(name, seed + i)
+        s = play(pols, seed=seed + i).scores()
+        d = s[side] - s[1 - side]
+        wins, draws, total = wins + (d > 0), draws + (d == 0), total + d
+    return name, wins, draws, total / n
+
+
+def gae(rew, val):
+    adv = np.zeros_like(rew)
+    last = 0.0
+    for i in reversed(range(len(rew))):
+        nxt = val[i + 1] if i + 1 < len(rew) else 0.0
+        last = rew[i] + GAMMA * nxt - val[i] + GAMMA * LAMBDA * last
+        adv[i] = last
+    return adv
+
+
+def update(net, opt, episodes, device):
+    obs, msk, act, logp, val, rew = (np.concatenate([e[i] for e in episodes]) for i in range(6))
+    adv = np.concatenate([gae(e[5], e[4]) for e in episodes])
+    ret = adv + val
+    T = lambda x, dt: torch.as_tensor(x, dtype=dt, device=device)
+    obs, msk, act = T(obs, torch.float32), T(msk, torch.bool), T(act, torch.long)
+    logp, adv, ret = T(logp, torch.float32), T(adv, torch.float32), T(ret, torch.float32)
+    adv = (adv - adv.mean()) / (adv.std() + 1e-8)
+    n = len(act)
+    net.train()
+    for _ in range(EPOCHS):
+        for idx in torch.randperm(n, device=device).split(MINIBATCH):
+            logits, v = net(obs[idx], msk[idx])
+            dist = torch.distributions.Categorical(logits=logits)
+            ratio = (dist.log_prob(act[idx]) - logp[idx]).exp()
+            pi_loss = -torch.min(ratio * adv[idx], ratio.clamp(1 - CLIP, 1 + CLIP) * adv[idx]).mean()
+            v_loss = (v - ret[idx]).pow(2).mean()
+            ent = dist.entropy().mean()
+            loss = pi_loss + VF_COEF * v_loss - ENT_COEF * ent
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), 0.5)
+            opt.step()
+    net.eval()
+    return {"steps": n, "v_loss": float(v_loss), "entropy": float(ent),
+            "ep_return": float(np.mean([e[5].sum() for e in episodes]))}
+
+
+def cpu_state(net):
+    return {k: v.cpu() for k, v in net.state_dict().items()}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("--hours", type=float, default=1.0, help="训练时长")
+    ap.add_argument("--run", default="runs/demo", help="输出目录")
+    ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
+    ap.add_argument("--games", type=int, default=32, help="每个进程每轮打的局数")
+    ap.add_argument("--eval-every", type=int, default=10, help="每多少轮评估一次")
+    ap.add_argument("--eval-games", type=int, default=50, help="评估时对每个基线打的局数")
+    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--seed", type=int, default=0)
+    args = ap.parse_args()
+
+    os.makedirs(args.run, exist_ok=True)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    torch.manual_seed(args.seed)
+    rng = random.Random(args.seed)
+    net = Net().to(device)
+    opt = torch.optim.Adam(net.parameters(), lr=LR)
+    it, steps, best, snapshots = 0, 0, -1.0, []
+    latest = os.path.join(args.run, "latest.pt")
+    if args.resume:
+        ck = torch.load(latest, map_location=device, weights_only=True)
+        net.load_state_dict(ck["model"])
+        opt.load_state_dict(ck["opt"])
+        it, steps, best, snapshots = ck["iter"], ck["steps"], ck["best"], ck["snapshots"]
+
+    from torch.utils.tensorboard import SummaryWriter
+    tb = SummaryWriter(args.run)
+    log_path = os.path.join(args.run, "eval.csv")
+    if not (args.resume and os.path.exists(log_path)):
+        with open(log_path, "w", newline="") as f:
+            csv.writer(f).writerow(["iter", "steps", "hours", "mean_win"] + [f"win_{n}" for n in NAMES]
+                                   + [f"diff_{n}" for n in NAMES])
+    print(f"device={device} workers={args.workers} games/iter={args.workers * args.games} run={args.run}")
+
+    def save(path, full=True):
+        ck = {"model": cpu_state(net), "iter": it, "steps": steps}
+        if full:  # 续训需要的状态
+            ck.update(opt=opt.state_dict(), best=best, snapshots=snapshots)
+        torch.save(ck, path)
+
+    t0 = time.time()
+    with mp.get_context("spawn").Pool(args.workers) as pool:
+        while time.time() - t0 < args.hours * 3600:
+            state = cpu_state(net)
+            jobs = [(state, rng.sample(snapshots, min(2, len(snapshots))), args.games,
+                     rng.randrange(1 << 30)) for _ in range(args.workers)]
+            episodes = [e for part in pool.map(collect, jobs) for e in part]
+            info = update(net, opt, episodes, device)
+            it, steps = it + 1, steps + info["steps"]
+            hours = (time.time() - t0) / 3600
+            for k in ("v_loss", "entropy", "ep_return"):
+                tb.add_scalar(f"train/{k}", info[k], steps)
+            print(f"iter {it:5d}  steps {steps:10d}  {hours:5.2f}h  return {info['ep_return']:+.2f}"
+                  f"  entropy {info['entropy']:.2f}  v_loss {info['v_loss']:.3f}", flush=True)
+            if it % 5 == 0:
+                snapshots = (snapshots + [cpu_state(net)])[-MAX_SNAPSHOTS:]
+            if it % args.eval_every == 0:
+                state = cpu_state(net)
+                per = max(1, args.workers // len(NAMES))
+                n = -(-args.eval_games // per)
+                res = pool.map(evaluate, [(state, name, n, rng.randrange(1 << 30))
+                                          for name in NAMES for _ in range(per)])
+                win = {name: np.mean([(w + d / 2) / n for nm, w, d, _ in res if nm == name]) for name in NAMES}
+                dif = {name: np.mean([x for nm, _, _, x in res if nm == name]) for name in NAMES}
+                mean_win = float(np.mean(list(win.values())))
+                for name in NAMES:
+                    tb.add_scalar(f"eval/win_{name}", win[name], steps)
+                    tb.add_scalar(f"eval/diff_{name}", dif[name], steps)
+                tb.add_scalar("eval/mean_win", mean_win, steps)
+                with open(log_path, "a", newline="") as f:
+                    csv.writer(f).writerow([it, steps, f"{hours:.3f}", f"{mean_win:.3f}"]
+                                           + [f"{win[n_]:.3f}" for n_ in NAMES]
+                                           + [f"{dif[n_]:.0f}" for n_ in NAMES])
+                print("  eval  " + "  ".join(f"{n_} {win[n_]:.0%} ({dif[n_]:+.0f})" for n_ in NAMES)
+                      + f"  mean {mean_win:.1%}", flush=True)
+                rank = mean_win + float(np.mean(list(dif.values()))) / 1e4  # 胜率相同时比分差
+                if rank > best:
+                    best = rank
+                    save(os.path.join(args.run, "best.pt"), full=False)
+                save(latest)
+    save(latest)
+    print(f"done -> {os.path.join(args.run, 'best.pt')}（对规则基线最好）、{latest}（最新）")
+
+
+if __name__ == "__main__":
+    main()
