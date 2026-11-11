@@ -1,0 +1,283 @@
+"""高层动作（README 中的"高维动作"）及其执行器。
+
+策略只输出"做什么、去哪里"；Pilot 负责导航到操作位并触发仿真里的原子动作，
+相当于真实机器人上的运动控制系统。
+"""
+import heapq
+import math
+import random
+
+from .field import BLUE, PEDESTAL, SITES, TRANSFER, legal
+from .sim import BLOCK, TOP, Command
+
+N_SITES = len(SITES)
+WAIT, PICK_BLOCK, PICK_TOP = 0, 1, 2
+PLACE_BLOCK, PLACE_TOP, FLIP_TOP = 3, 3 + N_SITES, 3 + 2 * N_SITES
+PICK_STONE, PLACE_STONE = 3 + 3 * N_SITES, 4 + 3 * N_SITES
+N_MACROS = 5 + 3 * N_SITES
+
+WAIT_TIME = 1.0
+MACRO_TIMEOUT = 20.0
+
+
+def macro_name(m):
+    if m in (WAIT, PICK_BLOCK, PICK_TOP, PICK_STONE, PLACE_STONE):
+        return {WAIT: "WAIT", PICK_BLOCK: "PICK_BLOCK", PICK_TOP: "PICK_TOP",
+                PICK_STONE: "PICK_STONE", PLACE_STONE: "PLACE_STONE"}[m]
+    kind, i = divmod(m - PLACE_BLOCK, N_SITES)
+    return f"{('PLACE_BLOCK', 'PLACE_TOP', 'FLIP_TOP')[kind]}({i})"
+
+
+def primitive(m):
+    """高层动作对应的仿真原子动作。"""
+    if m == PICK_BLOCK:
+        return ("pick", BLOCK)
+    if m == PICK_TOP:
+        return ("pick", TOP)
+    if m == PICK_STONE:
+        return ("pick_stone",)
+    if m == PLACE_STONE:
+        return ("stone",)
+    kind, i = divmod(m - PLACE_BLOCK, N_SITES)
+    return (("place", "top", "flip")[kind], i)
+
+
+def valid(sim, team, m):
+    """高层动作当前是否有意义（不要求机器人已到位）。"""
+    r, c = sim.robots[team], sim.cfg
+    room = len(r.items) < c.carry_limit and not r.stone
+    if m == WAIT:
+        return True
+    if m == PICK_BLOCK:
+        return room and sim.transfer[team][BLOCK] > 0
+    if m == PICK_TOP:  # 手里最多一个塔顶，避免拿了两个塔顶却无处可放而卡死
+        return room and TOP not in r.items and sim.transfer[team][TOP] > 0
+    if m == PICK_STONE:
+        return sim.stone_ready[team] and not r.items and not r.stone
+    if m == PLACE_STONE:
+        return r.stone and sim.pedestal is None
+    kind, i = divmod(m - PLACE_BLOCK, N_SITES)
+    site, tw = SITES[i], sim.towers[i]
+    if site.owner == 1 - team:
+        return False
+    if kind == 0:
+        return BLOCK in r.items and len(tw.blocks) < 2 and tw.top is None
+    if kind == 1:
+        return TOP in r.items and len(tw.blocks) == 2 and tw.top is None
+    return tw.top == 1 - team and room
+
+
+def mask(sim, team):
+    return [valid(sim, team, m) for m in range(N_MACROS)]
+
+
+# ---------- 导航 ----------
+
+def _side(team):
+    return 1 if team == BLUE else -1
+
+
+def stands(sim, team, a):
+    """执行原子动作 a 时可以站的位置 [(level, x, y)]。"""
+    m, rad, reach = _side(team), sim.cfg.robot_radius, sim.cfg.reach
+    if a[0] in ("pick", "pick_stone"):
+        tx, ty = TRANSFER[team]
+        return [(1, tx - m * 0.45, ty)]
+    if a[0] == "stone":
+        return [(2, 0.6, 0.0), (2, -0.6, 0.0), (2, 0.0, 0.6), (2, 0.0, -0.6)]
+    s = SITES[a[1]]
+    sx, sy = math.copysign(1, s.x), math.copysign(1, s.y)
+    if s.level == 1:
+        cands = [(1, sx * 2.2, sy * 2.2)] if s.owner is not None else [(1, m * 0.6, sy * 2.55)]
+    else:
+        cands = [(2, sx * 0.65, sy * 1.1), (2, sx * 1.1, sy * 0.65)]
+        if a[0] == "place":  # 塔基/中段可以站在 L1 上放进 L2 建塔处
+            cands += [(1, sx * 1.9, sy * 1.25), (1, sx * 1.25, sy * 1.9)]
+    return [(lv, x, y) for lv, x, y in cands if legal(team, lv, x, y, rad)
+            and math.hypot(x - s.x, y - s.y) <= reach]
+
+
+def links(team):
+    """上下 L2 的位置对 [((x1, y1) 在 L1, (x2, y2) 在 L2)]。"""
+    m = _side(team)
+    return ([((m * 1.9, y), (m * 1.15, y)) for y in (-0.6, 0.0, 0.6)]
+            + [((m * 0.5, s * 1.9), (m * 0.5, s * 1.15)) for s in (-1, 1)])
+
+
+def _waypoints(team, level):
+    if level == 1:
+        m = _side(team)
+        return [(m * 2.2, 2.2), (m * 2.2, -2.2)]
+    return [(0.6, 0.6), (0.6, -0.6), (-0.6, 0.6), (-0.6, -0.6)]
+
+
+def _los(team, level, a, b, rad, obs):
+    n = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1]) / 0.1))
+    for i in range(1, n + 1):
+        x, y = a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n
+        if not legal(team, level, x, y, rad):
+            return False
+        if obs and math.hypot(x - obs[0], y - obs[1]) < 2 * rad + 0.08:
+            return False
+    return True
+
+
+def path(team, level, a, b, rad, obs=None):
+    """同一层内从 a 到 b 的折线路径（不含 a）。obs 为需要绕开的对方机器人位置。"""
+    rad -= 0.02
+    if _los(team, level, a, b, rad, obs):
+        return [b]
+    nodes = [a, b] + _waypoints(team, level)
+    if obs:
+        d = 2 * rad + 0.3
+        ring = [(obs[0] + d * math.cos(k * math.pi / 4), obs[1] + d * math.sin(k * math.pi / 4))
+                for k in range(8)]
+        nodes += [p for p in ring if legal(team, level, p[0], p[1], rad)]
+    dist, prev, heap = {0: 0.0}, {}, [(0.0, 0)]
+    while heap:
+        d, i = heapq.heappop(heap)
+        if i == 1:
+            break
+        if d > dist[i]:
+            continue
+        for j in range(1, len(nodes)):
+            if j == i or not _los(team, level, nodes[i], nodes[j], rad, obs):
+                continue
+            nd = d + math.hypot(nodes[j][0] - nodes[i][0], nodes[j][1] - nodes[i][1])
+            if nd < dist.get(j, math.inf):
+                dist[j], prev[j] = nd, i
+                heapq.heappush(heap, (nd, j))
+    if 1 not in prev:
+        return [b]
+    out, i = [], 1
+    while i != 0:
+        out.append(nodes[i])
+        i = prev[i]
+    return out[::-1]
+
+
+class Pilot:
+    """把一个高层动作执行到底。每个 tick 调 command() 取得给仿真的 Command。"""
+
+    def __init__(self, team, seed=None):
+        self.team = team
+        self.rng = random.Random(seed)
+        self.macro = None
+        self.result = None  # 上一个高层动作是否成功
+
+    @property
+    def idle(self):
+        return self.macro is None
+
+    def set(self, sim, m):
+        self.macro, self.t0 = m, sim.t
+        self.fired = False
+        self.route = None
+        self.stuck = 0
+        self.blocked = 0
+        self.dodge = 0
+        self.last = None
+
+    def _end(self, ok):
+        self.macro, self.result = None, ok
+
+    def _plan(self, sim, a, shuffle=False, avoid=False):
+        """选操作位并规划路线：[(kind, level, x, y)]，kind 为 'go' 或 'climb'。"""
+        r, c = sim.robots[self.team], sim.cfg
+        o = sim.robots[1 - self.team]
+        best = None
+        cands = stands(sim, self.team, a)
+        free = [s for s in cands if o.level != s[0]
+                or math.hypot(o.x - s[1], o.y - s[2]) >= 2 * c.robot_radius + 0.05]
+        for lv, x, y in free or cands:  # 操作位全被对手占着时也先靠过去
+            if lv == r.level:
+                cost, link = math.hypot(x - r.x, y - r.y), None
+            else:
+                cost, link = math.inf, None
+                for p1, p2 in links(self.team):
+                    src, dst = (p1, p2) if r.level == 1 else (p2, p1)
+                    d = (math.hypot(src[0] - r.x, src[1] - r.y) + math.hypot(x - dst[0], y - dst[1])
+                         + c.climb_time * c.robot_speed)
+                    if shuffle:
+                        d += self.rng.uniform(0, 3)
+                    if d < cost:
+                        cost, link = d, (src, dst)
+            if shuffle:
+                cost += self.rng.uniform(0, 2)
+            if best is None or cost < best[0]:
+                best = (cost, lv, x, y, link)
+        if best is None:
+            return None
+        _, lv, x, y, link = best
+        rad, pos = c.robot_radius, (r.x, r.y)
+        obs = lambda level: (o.x, o.y) if avoid and o.level == level else None
+        route = []
+        if link:
+            src, dst = link
+            route += [("go", r.level, *p)
+                      for p in path(self.team, r.level, pos, src, rad, obs(r.level))]
+            route.append(("climb", lv, *dst))
+            pos = dst
+        route += [("go", lv, *p) for p in path(self.team, lv, pos, (x, y), rad, obs(lv))]
+        return route
+
+    def command(self, sim):
+        r = sim.robots[self.team]
+        if self.macro is None or r.action is not None:
+            return Command()
+        m = self.macro
+        if m == WAIT:
+            if sim.t >= self.t0 + WAIT_TIME - 1e-9:
+                self._end(True)
+            return Command()
+        a = primitive(m)
+        if self.fired:  # 原子动作已结束，看事件日志里的结果
+            done = [e[3] for e in sim.events[self.n_events:] if e[1] == self.team and e[2] == a]
+            if done:
+                self._end(done[-1])
+                return Command()
+            self.fired = False  # 同一 tick 被对手抢先，动作没能开始
+        if not valid(sim, self.team, m) or sim.t - self.t0 > MACRO_TIMEOUT:
+            self._end(False)
+            return Command()
+        if sim.can(self.team, a):
+            self.fired, self.n_events = True, len(sim.events)
+            return Command(action=a)
+
+        # 被挡住时：先绕开对方重新规划；还不行就随机让一下再换操作位
+        pos = (r.x, r.y, r.level)
+        self.stuck = self.stuck + 1 if pos == self.last else 0
+        self.last = pos
+        if self.stuck >= 4:
+            self.stuck = 0
+            self.blocked += 1
+            if self.blocked % 3:
+                self.route = self._plan(sim, a, avoid=True)
+            else:
+                self.route = self._plan(sim, a, shuffle=True, avoid=True)
+                self.dodge = self.rng.randint(3, 8)
+                self.dodge_dir = self.rng.choice((-1, 1))
+        if self.route is None:
+            self.route = self._plan(sim, a)
+        if not self.route:
+            self.route = None
+            return Command()
+        kind, lv, x, y = self.route[0]
+        if kind == "climb":
+            if r.level == lv:
+                self.route.pop(0)
+                return Command()
+            return Command(action=("climb",))
+        dx, dy = x - r.x, y - r.y
+        d = math.hypot(dx, dy)
+        if d < 0.02:
+            self.route.pop(0)
+            if not self.route:
+                self.route = None
+            return Command()
+        step = sim.cfg.robot_speed * sim.cfg.dt
+        if self.dodge > 0:
+            self.dodge -= 1
+            return Command(move=(-dy / d * self.dodge_dir, dx / d * self.dodge_dir))
+        k = 1 / d if d > step else 1 / step
+        return Command(move=(dx * k, dy * k))
