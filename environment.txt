@@ -1,0 +1,15 @@
+# WTR27-WorldSense demo 依赖（Python 3.12）
+#
+# 安装：
+#   conda create -n WTR-27 python=3.12
+#   conda activate WTR-27
+#   pip install -r environment.txt
+#
+# 使用 NVIDIA 显卡训练时，先按 https://pytorch.org/get-started/locally/ 安装 CUDA 版 torch，
+# 再执行上面的 pip install。
+
+numpy==2.5.4
+torch==2.15.0
+pygame==2.6.1
+tensorboard==2.21.0
+pytest==9.2.0
