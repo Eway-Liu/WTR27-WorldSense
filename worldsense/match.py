@@ -6,8 +6,8 @@ from .sim import Sim
 
 
 class Match:
-    def __init__(self, cfg=None, seed=None):
-        self.sim = Sim(cfg or Config(), seed)
+    def __init__(self, cfg=None, seed=None, perf=(1.0, 1.0)):
+        self.sim = Sim(cfg or Config(), seed, perf)
         self.pilots = [Pilot(t, None if seed is None else seed * 2 + t) for t in (RED, BLUE)]
 
     def pending(self):
@@ -40,9 +40,9 @@ class Agent:
         return self.pilot.command(sim)
 
 
-def play(policies, cfg=None, seed=None):
-    """policies: [红方策略, 蓝方策略]，各为 f(sim, team) -> 高层动作。返回终局 Sim。"""
-    sim = Sim(cfg or Config(), seed)
+def play(policies, cfg=None, seed=None, perf=(1.0, 1.0)):
+    """policies: [红方策略, 蓝方策略]，各为 f(sim, team) -> 高层动作。perf 为两队的性能系数。返回终局 Sim。"""
+    sim = Sim(cfg or Config(), seed, perf)
     agents = [Agent(t, policies[t], None if seed is None else seed * 2 + t) for t in (RED, BLUE)]
     while not sim.done:
         sim.step({a.team: a.command(sim) for a in agents})

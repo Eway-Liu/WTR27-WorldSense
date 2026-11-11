@@ -171,6 +171,27 @@ def test_tr_schedule():
     assert sum(sim.transfer[RED].values()) <= cfg.transfer_capacity
 
 
+def test_perf_scales_speed_and_action_time():
+    sim = ready(BLUE, [BLOCK], near=2)
+    sim.perf = (1.0, 1.25)
+    assert sim.duration(BLUE, ("place", 2)) == pytest.approx(sim.cfg.place_base_time / 1.25)
+    assert sim.duration(RED, ("climb",)) == sim.cfg.climb_time
+    for team in (RED, BLUE):
+        r = sim.robots[team]
+        r.level, r.x, r.y = 1, (2.0 if team else -2.0), -2.0
+        y0 = r.y
+        sim.step({team: Command(move=(0, 1))})
+        assert r.y - y0 == pytest.approx(sim.cfg.robot_speed * sim.cfg.dt * sim.perf[team])
+
+
+def test_planner_only_starts_what_it_can_finish():
+    sim = ready(RED, [BLOCK], near=0)
+    sim.tick = int((sim.cfg.match_time - 1.0) / sim.cfg.dt)
+    assert make("planner")(sim, RED) == 0  # 1 秒放不完塔基 -> WAIT
+    sim.tick = int((sim.cfg.match_time - 2.5) / sim.cfg.dt)  # 只够放眼前这座，来不及去分更高的 L2
+    assert make("planner")(sim, RED) == PLACE_BLOCK + 0
+
+
 def test_robots_block_each_other():
     sim = ready()
     a, b = sim.robots

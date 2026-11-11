@@ -5,7 +5,9 @@
     tensorboard --logdir runs                 查看曲线
 
 每轮由多个进程各打若干整局比赛（对手：当前自己 / 历史快照 / 规则基线），
-主进程在 GPU（有的话）上做 PPO 更新。best.pt 是对规则基线胜率（其次分差）最高的模型。
+每局对手 BR 的性能系数（移动速度、动作快慢）在 1±OPP_PERF 内随机。
+主进程在 GPU（有的话）上做 PPO 更新。评估时对每个规则基线各打两组：对手性能相同、
+对手性能 +30%；best.pt 是两组平均胜率（其次分差）最高的模型。
 """
 import argparse
 import csv
@@ -28,6 +30,8 @@ LR, EPOCHS, MINIBATCH = 3e-4, 4, 4096
 REWARD_SCALE, WIN_BONUS = 200.0, 1.0
 P_SELF, P_SNAPSHOT = 0.5, 0.2   # 其余对规则基线
 MAX_SNAPSHOTS = 20
+OPP_PERF = 0.3                  # 对手性能系数的随机范围
+EVAL_PERF = (1.0, 1.0 + OPP_PERF)  # 评估时对手的性能系数
 
 
 def _net(state):
@@ -53,7 +57,9 @@ def collect(args):
                 ctrl[1 - side] = rng.randrange(1, len(nets))
             else:
                 ctrl[1 - side] = make(rng.choice(NAMES), rng.randrange(1 << 30))
-        games.append({"m": Match(seed=rng.randrange(1 << 30)), "ctrl": ctrl,
+        perf = [1.0, 1.0]
+        perf[1 - side] = rng.uniform(1 - OPP_PERF, 1 + OPP_PERF)
+        games.append({"m": Match(seed=rng.randrange(1 << 30), perf=perf), "ctrl": ctrl,
                       "traj": {t: [] for t in (0, 1) if ctrl[t] == 0}, "diff": [0, 0]})
 
     def diff(sim, t):
@@ -106,8 +112,8 @@ def collect(args):
 
 
 def evaluate(args):
-    """对一个规则基线打 n 局（红蓝各半），返回 (基线名, 胜, 平, 平均分差)。"""
-    state, name, n, seed = args
+    """对一个规则基线打 n 局（红蓝各半），返回 (基线名, 对手性能, 胜, 平, 平均分差)。"""
+    state, name, opp_perf, n, seed = args
     torch.set_num_threads(1)
     policy = NetPolicy(_net(state))
     wins = draws = total = 0
@@ -115,10 +121,12 @@ def evaluate(args):
         side = i % 2
         pols = [None, None]
         pols[side], pols[1 - side] = policy, make(name, seed + i)
-        s = play(pols, seed=seed + i).scores()
+        perf = [1.0, 1.0]
+        perf[1 - side] = opp_perf
+        s = play(pols, seed=seed + i, perf=perf).scores()
         d = s[side] - s[1 - side]
         wins, draws, total = wins + (d > 0), draws + (d == 0), total + d
-    return name, wins, draws, total / n
+    return name, opp_perf, wins, draws, total / n
 
 
 def gae(rew, val):
@@ -194,8 +202,9 @@ def main():
     log_path = os.path.join(args.run, "eval.csv")
     if not (args.resume and os.path.exists(log_path)):
         with open(log_path, "w", newline="") as f:
-            csv.writer(f).writerow(["iter", "steps", "hours", "mean_win"] + [f"win_{n}" for n in NAMES]
-                                   + [f"diff_{n}" for n in NAMES])
+            csv.writer(f).writerow(["iter", "steps", "hours", "mean_win"]
+                                   + [f"{k}_{n}_x{p}" for p in EVAL_PERF for k in ("win", "diff")
+                                      for n in NAMES])
     print(f"device={device} workers={args.workers} games/iter={args.workers * args.games} run={args.run}")
 
     def save(path, full=True):
@@ -222,23 +231,27 @@ def main():
                 snapshots = (snapshots + [cpu_state(net)])[-MAX_SNAPSHOTS:]
             if it % args.eval_every == 0:
                 state = cpu_state(net)
-                per = max(1, args.workers // len(NAMES))
+                keys = [(name, p) for p in EVAL_PERF for name in NAMES]
+                per = max(1, args.workers // len(keys))
                 n = -(-args.eval_games // per)
-                res = pool.map(evaluate, [(state, name, n, rng.randrange(1 << 30))
-                                          for name in NAMES for _ in range(per)])
-                win = {name: np.mean([(w + d / 2) / n for nm, w, d, _ in res if nm == name]) for name in NAMES}
-                dif = {name: np.mean([x for nm, _, _, x in res if nm == name]) for name in NAMES}
+                res = pool.map(evaluate, [(state, name, p, n, rng.randrange(1 << 30))
+                                          for name, p in keys for _ in range(per)])
+                win = {k: np.mean([(w + d / 2) / n for nm, p, w, d, _ in res if (nm, p) == k]) for k in keys}
+                dif = {k: np.mean([x for nm, p, _, _, x in res if (nm, p) == k]) for k in keys}
                 mean_win = float(np.mean(list(win.values())))
-                for name in NAMES:
-                    tb.add_scalar(f"eval/win_{name}", win[name], steps)
-                    tb.add_scalar(f"eval/diff_{name}", dif[name], steps)
+                for name, p in keys:
+                    tb.add_scalar(f"eval_x{p}/win_{name}", win[name, p], steps)
+                    tb.add_scalar(f"eval_x{p}/diff_{name}", dif[name, p], steps)
                 tb.add_scalar("eval/mean_win", mean_win, steps)
                 with open(log_path, "a", newline="") as f:
                     csv.writer(f).writerow([it, steps, f"{hours:.3f}", f"{mean_win:.3f}"]
-                                           + [f"{win[n_]:.3f}" for n_ in NAMES]
-                                           + [f"{dif[n_]:.0f}" for n_ in NAMES])
-                print("  eval  " + "  ".join(f"{n_} {win[n_]:.0%} ({dif[n_]:+.0f})" for n_ in NAMES)
-                      + f"  mean {mean_win:.1%}", flush=True)
+                                           + [x for p in EVAL_PERF for x in
+                                              [f"{win[n_, p]:.3f}" for n_ in NAMES]
+                                              + [f"{dif[n_, p]:.0f}" for n_ in NAMES]])
+                for p in EVAL_PERF:
+                    print(f"  eval 对手x{p}  " + "  ".join(f"{n_} {win[n_, p]:.0%} ({dif[n_, p]:+.0f})"
+                                                           for n_ in NAMES), flush=True)
+                print(f"  eval mean {mean_win:.1%}", flush=True)
                 rank = mean_win + float(np.mean(list(dif.values()))) / 1e4  # 胜率相同时比分差
                 if rank > best:
                     best = rank

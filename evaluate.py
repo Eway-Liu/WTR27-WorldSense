@@ -2,6 +2,7 @@
 
     python evaluate.py runs/demo/best.pt
     python evaluate.py l2 --games 200
+    python evaluate.py runs/demo/best.pt --opp-perf 1.3    对手 BR 快 30%
 """
 import argparse
 
@@ -19,6 +20,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("player", help=f"模型文件路径，或 {'、'.join(NAMES)}")
     ap.add_argument("--games", type=int, default=100, help="对每个基线打的局数（红蓝各半）")
+    ap.add_argument("--opp-perf", type=float, default=1.0, help="对手 BR 的性能系数（移动速度乘、动作耗时除）")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
@@ -28,7 +30,7 @@ if __name__ == "__main__":
         from worldsense.model import load_policy
         policy = load_policy(args.player)
 
-    print(f"{args.player}，每个对手 {args.games} 局")
+    print(f"{args.player}，每个对手 {args.games} 局，对手性能 x{args.opp_perf}")
     print("列：对手 | 胜/平/负 | 均分:对手均分 | 五色石安放率 | 场均全塔（专属/L1公共/L2） | 场均翻转")
     for name in NAMES:
         w = d = stone = flips = pts = opp = 0
@@ -37,7 +39,9 @@ if __name__ == "__main__":
             side = i % 2
             pols = [None, None]
             pols[side], pols[1 - side] = policy, make(name, args.seed + i)
-            sim = play(pols, seed=args.seed + i)
+            perf = [1.0, 1.0]
+            perf[1 - side] = args.opp_perf
+            sim = play(pols, seed=args.seed + i, perf=perf)
             s = sim.scores()
             w, d = w + (s[side] > s[1 - side]), d + (s[side] == s[1 - side])
             pts, opp = pts + s[side], opp + s[1 - side]

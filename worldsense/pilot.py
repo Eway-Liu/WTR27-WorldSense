@@ -197,7 +197,7 @@ class Pilot:
                 for p1, p2 in links(self.team):
                     src, dst = (p1, p2) if r.level == 1 else (p2, p1)
                     d = (math.hypot(src[0] - r.x, src[1] - r.y) + math.hypot(x - dst[0], y - dst[1])
-                         + c.climb_time * c.robot_speed)
+                         + c.climb_time * c.robot_speed)  # 两项同按性能系数缩放，比较不受影响
                     if shuffle:
                         d += self.rng.uniform(0, 3)
                     if d < cost:
@@ -275,7 +275,7 @@ class Pilot:
             if not self.route:
                 self.route = None
             return Command()
-        step = sim.cfg.robot_speed * sim.cfg.dt
+        step = sim.speed(self.team) * sim.cfg.dt
         if self.dodge > 0:
             self.dodge -= 1
             return Command(move=(-dy / d * self.dodge_dir, dx / d * self.dodge_dir))

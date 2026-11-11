@@ -99,9 +99,10 @@ class Human:
 
 
 class Game:
-    def __init__(self, red, blue, cfg=None, seed=None, speed=1.0):
-        """red / blue: "human" 或 (名字, 策略函数)。"""
+    def __init__(self, red, blue, cfg=None, seed=None, speed=1.0, perf=(1.0, 1.0)):
+        """red / blue: "human" 或 (名字, 策略函数)。perf 为两队 BR 的性能系数。"""
         self.spec, self.cfg, self.seed, self.speed = (red, blue), cfg or Config(), seed, speed
+        self.perf = perf
         pygame.init()
         pygame.display.set_caption("WTR27-WorldSense demo")
         self.screen = pygame.display.set_mode((W, H))
@@ -113,7 +114,7 @@ class Game:
 
     def reset(self):
         seed = self.seed if self.seed is not None else random.randrange(1 << 30)
-        self.sim = Sim(self.cfg, seed)
+        self.sim = Sim(self.cfg, seed, self.perf)
         self.ctrl = [Human(t) if s == "human" else Agent(t, s[1], seed * 2 + t)
                      for t, s in enumerate(self.spec)]
         self.names = ["人工" if s == "human" else s[0] for s in self.spec]
@@ -254,7 +255,8 @@ class Game:
             else:
                 stone = "—"
             nxt = sim.next_delivery[t] - sim.t
-            rows = [f"得分 {scores[t]}    全塔 {len(sim.full_towers(t))}",
+            rows = [f"得分 {scores[t]}    全塔 {len(sim.full_towers(t))}"
+                    + (f"    性能 x{sim.perf[t]:g}" if sim.perf[t] != 1 else ""),
                     f"保护法则：{'已解锁' if sim.unlocked[t] else '未解锁'}    五色石：{stone}",
                     f"传递区：地块×{sim.transfer[t][BLOCK]}  天空块×{sim.transfer[t][TOP]}"
                     + (f"    下批 {max(nxt, 0):.0f}s" if nxt < 1e6 else "    已送完")]
