@@ -1,6 +1,25 @@
 """demo 的全部可调参数。人工操作与神经网络共用同一套。"""
 from dataclasses import dataclass
 
+# 可以逐队单独调整的 BR 性能参数：移动速度和各原子动作的耗时
+PERF_KEYS = ("robot_speed", "climb_time", "pick_time", "place_base_time", "place_middle_time",
+             "place_top_time", "flip_time", "stone_pick_time", "stone_place_time")
+
+
+def perf_factors(p):
+    """性能系数 -> {参数名: 系数}。p 是一个数（所有参数同一个系数）或 {参数名: 系数}（没写的为 1）。
+
+    系数 > 1 表示更强：移动速度乘、动作耗时除。
+    """
+    if isinstance(p, dict):
+        return {k: float(p.get(k, 1.0)) for k in PERF_KEYS}
+    return dict.fromkeys(PERF_KEYS, float(p))
+
+
+def random_perf(rng, spread):
+    """每个性能参数的系数各自在 1±spread 内独立随机。"""
+    return {k: rng.uniform(1 - spread, 1 + spread) for k in PERF_KEYS}
+
 
 @dataclass(frozen=True)
 class Config:

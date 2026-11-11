@@ -20,7 +20,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("player", help=f"模型文件路径，或 {'、'.join(NAMES)}")
     ap.add_argument("--games", type=int, default=100, help="对每个基线打的局数（红蓝各半）")
-    ap.add_argument("--opp-perf", type=float, default=1.0, help="对手 BR 的性能系数（移动速度乘、动作耗时除）")
+    ap.add_argument("--opp-perf", type=float, default=1.0, help="对手 BR 的性能系数（所有参数同一个：移动速度乘、动作耗时除）")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 

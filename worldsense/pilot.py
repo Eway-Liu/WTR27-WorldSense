@@ -42,6 +42,18 @@ def primitive(m):
     return (("place", "top", "flip")[kind], i)
 
 
+def macro_of(a):
+    """原子动作对应的高层动作，没有对应的（上下 L2、入场）返回 None。"""
+    kind = a[0]
+    if kind == "pick":
+        return PICK_BLOCK if a[1] == BLOCK else PICK_TOP
+    if kind in ("pick_stone", "stone"):
+        return PICK_STONE if kind == "pick_stone" else PLACE_STONE
+    if kind in ("place", "top", "flip"):
+        return {"place": PLACE_BLOCK, "top": PLACE_TOP, "flip": FLIP_TOP}[kind] + a[1]
+    return None
+
+
 def valid(sim, team, m):
     """高层动作当前是否有意义（不要求机器人已到位）。"""
     r, c = sim.robots[team], sim.cfg
@@ -171,6 +183,7 @@ class Pilot:
 
     def set(self, sim, m):
         self.macro, self.t0 = m, sim.t
+        sim.macro[self.team] = (m, sim.t)
         self.fired = False
         self.route = None
         self.stuck = 0
@@ -178,7 +191,9 @@ class Pilot:
         self.dodge = 0
         self.last = None
 
-    def _end(self, ok):
+    def _end(self, sim, ok):
+        sim.macro[self.team] = None
+        sim.last_macro[self.team] = (self.macro, ok, self.t0)
         self.macro, self.result = None, ok
 
     def _plan(self, sim, a, shuffle=False, avoid=False):
@@ -197,7 +212,7 @@ class Pilot:
                 for p1, p2 in links(self.team):
                     src, dst = (p1, p2) if r.level == 1 else (p2, p1)
                     d = (math.hypot(src[0] - r.x, src[1] - r.y) + math.hypot(x - dst[0], y - dst[1])
-                         + c.climb_time * c.robot_speed)  # 两项同按性能系数缩放，比较不受影响
+                         + sim.duration(self.team, ("climb",)) * sim.speed(self.team))
                     if shuffle:
                         d += self.rng.uniform(0, 3)
                     if d < cost:
@@ -228,17 +243,17 @@ class Pilot:
         m = self.macro
         if m == WAIT:
             if sim.t >= self.t0 + WAIT_TIME - 1e-9:
-                self._end(True)
+                self._end(sim, True)
             return Command()
         a = primitive(m)
         if self.fired:  # 原子动作已结束，看事件日志里的结果
             done = [e[3] for e in sim.events[self.n_events:] if e[1] == self.team and e[2] == a]
             if done:
-                self._end(done[-1])
+                self._end(sim, done[-1])
                 return Command()
             self.fired = False  # 同一 tick 被对手抢先，动作没能开始
         if not valid(sim, self.team, m) or sim.t - self.t0 > MACRO_TIMEOUT:
-            self._end(False)
+            self._end(sim, False)
             return Command()
         if sim.can(self.team, a):
             self.fired, self.n_events = True, len(sim.events)

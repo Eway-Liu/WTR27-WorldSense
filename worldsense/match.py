@@ -33,17 +33,33 @@ class Agent:
     def __init__(self, team, policy, seed=None):
         self.team, self.policy = team, policy
         self.pilot = Pilot(team, seed)
+        self.next = None
+
+    def decide(self, sim):
+        """需要决策时先选好下一个高层动作，但不下达。
+
+        每个 tick 先对所有 Agent 调 decide()，再调 command()：同一 tick 决策的双方
+        互相看不到对方刚选的动作。
+        """
+        if self.pilot.idle and sim.robots[self.team].action is None:
+            self.next = self.policy(sim, self.team)
 
     def command(self, sim):
-        if self.pilot.idle and sim.robots[self.team].action is None:
-            self.pilot.set(sim, self.policy(sim, self.team))
+        if self.next is not None:
+            self.pilot.set(sim, self.next)
+            self.next = None
         return self.pilot.command(sim)
 
 
 def play(policies, cfg=None, seed=None, perf=(1.0, 1.0)):
-    """policies: [红方策略, 蓝方策略]，各为 f(sim, team) -> 高层动作。perf 为两队的性能系数。返回终局 Sim。"""
+    """policies: [红方策略, 蓝方策略]，各为 f(sim, team) -> 高层动作。
+
+    perf 为两队的性能系数，各为一个数或 {参数名: 系数}（见 config.perf_factors）。返回终局 Sim。
+    """
     sim = Sim(cfg or Config(), seed, perf)
     agents = [Agent(t, policies[t], None if seed is None else seed * 2 + t) for t in (RED, BLUE)]
     while not sim.done:
+        for a in agents:
+            a.decide(sim)
         sim.step({a.team: a.command(sim) for a in agents})
     return sim

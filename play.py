@@ -25,7 +25,7 @@ if __name__ == "__main__":
     who = f"human、{'、'.join(NAMES)} 或模型文件路径"
     ap.add_argument("--red", default="human", help=who)
     ap.add_argument("--blue", default="l2", help=who)
-    ap.add_argument("--red-perf", type=float, default=1.0, help="红方 BR 性能系数（移动速度乘、动作耗时除）")
+    ap.add_argument("--red-perf", type=float, default=1.0, help="红方 BR 性能系数（所有参数同一个：移动速度乘、动作耗时除）")
     ap.add_argument("--blue-perf", type=float, default=1.0, help="蓝方 BR 性能系数")
     ap.add_argument("--speed", type=float, default=1.0, help="仿真倍速")
     ap.add_argument("--seed", type=int, default=None)

@@ -17,7 +17,7 @@ import random
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .config import Config
+from .config import Config, perf_factors
 from .field import BLUE, L2_HALF, PEDESTAL, RED, SITES, START, TRANSFER, legal
 
 BLOCK, TOP = "block", "top"
@@ -52,12 +52,14 @@ class Sim:
     def __init__(self, cfg=None, seed=None, perf=(1.0, 1.0)):
         self.cfg = cfg or Config()
         self.rng = random.Random(seed)
-        self.perf = tuple(perf)  # 每队 BR 的性能系数：移动速度乘、动作耗时除
+        # 每队 BR 各性能参数的系数 {参数名: 系数}，> 1 更强：移动速度乘、动作耗时除
+        self.perf = tuple(perf_factors(p) for p in perf)
         c = self.cfg
         self.tick = 0
         self.towers = [Tower() for _ in SITES]
-        self.robots = [Robot(t, *START[t], action=("arrive",), left=c.arrive_time / self.perf[t],
-                             total=c.arrive_time / self.perf[t]) for t in (RED, BLUE)]
+        arrive = [c.arrive_time / self.perf[t]["robot_speed"] for t in (RED, BLUE)]  # 入场是走过来的
+        self.robots = [Robot(t, *START[t], action=("arrive",), left=arrive[t], total=arrive[t])
+                       for t in (RED, BLUE)]
         self.transfer = [{BLOCK: 0, TOP: 0} for _ in range(2)]
         self.delivered = [{BLOCK: 0, TOP: 0} for _ in range(2)]
         self.next_delivery = [c.tr_first_delivery] * 2
@@ -67,6 +69,9 @@ class Sim:
         self.stone_ready = [False, False]  # 五色石在传递区等待交接
         self.pedestal = None               # 把五色石放上中央基座的队伍
         self.events = []                   # (t, team, action, success)
+        # 决策层的状态，由 Pilot 填写，供观测编码使用
+        self.macro = [None, None]          # 正在执行的高层动作 (编号, 开始时刻)
+        self.last_macro = [None, None]     # 上一个高层动作 (编号, 是否成功, 开始时刻)
 
     @property
     def t(self):
@@ -96,19 +101,23 @@ class Sim:
 
     # ---------- 动作 ----------
 
+    def param(self, team, key):
+        """该队 BR 某项性能参数（PERF_KEYS 之一）的实际值。"""
+        f = self.perf[team][key]
+        return getattr(self.cfg, key) * f if key == "robot_speed" else getattr(self.cfg, key) / f
+
     def speed(self, team):
-        return self.cfg.robot_speed * self.perf[team]
+        return self.param(team, "robot_speed")
 
     def duration(self, team, a):
-        c = self.cfg
         kind = a[0]
         if kind == "place":
-            d = c.place_middle_time if self.towers[a[1]].blocks else c.place_base_time
+            key = "place_middle_time" if self.towers[a[1]].blocks else "place_base_time"
         else:
-            d = {"pick": c.pick_time, "top": c.place_top_time, "flip": c.flip_time,
-                 "pick_stone": c.stone_pick_time, "stone": c.stone_place_time,
-                 "climb": c.climb_time}[kind]
-        return d / self.perf[team]
+            key = {"pick": "pick_time", "top": "place_top_time", "flip": "flip_time",
+                   "pick_stone": "stone_pick_time", "stone": "stone_place_time",
+                   "climb": "climb_time"}[kind]
+        return self.param(team, key)
 
     def _near(self, r, p):
         return math.hypot(r.x - p[0], r.y - p[1]) <= self.cfg.reach + 1e-9

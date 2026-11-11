@@ -11,7 +11,7 @@ import pygame
 from .config import Config
 from .field import BLUE, FENCE, L1_HALF, L2_HALF, PEDESTAL, PEDESTAL_R, RED, SITE, SITES, TRANSFER
 from .match import Agent
-from .pilot import WAIT, primitive
+from .pilot import WAIT, macro_of, primitive
 from .sim import BLOCK, TOP, Command, Sim
 
 W, H = 1200, 700
@@ -100,7 +100,7 @@ class Human:
 
 class Game:
     def __init__(self, red, blue, cfg=None, seed=None, speed=1.0, perf=(1.0, 1.0)):
-        """red / blue: "human" 或 (名字, 策略函数)。perf 为两队 BR 的性能系数。"""
+        """red / blue: "human" 或 (名字, 策略函数)。perf 为两队 BR 的性能系数（一个数或 {参数名: 系数}）。"""
         self.spec, self.cfg, self.seed, self.speed = (red, blue), cfg or Config(), seed, speed
         self.perf = perf
         pygame.init()
@@ -144,8 +144,16 @@ class Game:
         while self.acc >= self.cfg.dt and not self.sim.done:
             self.acc -= self.cfg.dt
             self.prev = [(r.x, r.y) for r in self.sim.robots]
+            for c in self.ctrl:
+                if not isinstance(c, Human):
+                    c.decide(self.sim)
             self.sim.step({c.team: c.command(self.sim, self.held) if isinstance(c, Human)
                            else c.command(self.sim) for c in self.ctrl})
+            for c in self.ctrl:  # 人工一方没有高层动作：只有正在做原子动作时，对方才看得到意图
+                if isinstance(c, Human):
+                    r = self.sim.robots[c.team]
+                    m = macro_of(r.action) if r.action else None
+                    self.sim.macro[c.team] = None if m is None else (m, self.sim.t - (r.total - r.left))
 
     # ---------- 绘制 ----------
 
@@ -255,8 +263,9 @@ class Game:
             else:
                 stone = "—"
             nxt = sim.next_delivery[t] - sim.t
-            rows = [f"得分 {scores[t]}    全塔 {len(sim.full_towers(t))}"
-                    + (f"    性能 x{sim.perf[t]:g}" if sim.perf[t] != 1 else ""),
+            lo, hi = min(sim.perf[t].values()), max(sim.perf[t].values())
+            perf = "" if lo == hi == 1 else f"    性能 x{lo:g}" if lo == hi else f"    性能 x{lo:.2f}~{hi:.2f}"
+            rows = [f"得分 {scores[t]}    全塔 {len(sim.full_towers(t))}" + perf,
                     f"保护法则：{'已解锁' if sim.unlocked[t] else '未解锁'}    五色石：{stone}",
                     f"传递区：地块×{sim.transfer[t][BLOCK]}  天空块×{sim.transfer[t][TOP]}"
                     + (f"    下批 {max(nxt, 0):.0f}s" if nxt < 1e6 else "    已送完")]

@@ -1,9 +1,10 @@
 import math
+import random
 
 import pytest
 
 from worldsense.baselines import NAMES, make
-from worldsense.config import Config
+from worldsense.config import PERF_KEYS, Config, perf_factors, random_perf
 from worldsense.field import BLUE, RED, SITES, legal
 from worldsense.match import play
 from worldsense.pilot import (FLIP_TOP, N_MACROS, PICK_TOP, PLACE_BLOCK, PLACE_TOP, mask,
@@ -173,7 +174,7 @@ def test_tr_schedule():
 
 def test_perf_scales_speed_and_action_time():
     sim = ready(BLUE, [BLOCK], near=2)
-    sim.perf = (1.0, 1.25)
+    sim.perf = (perf_factors(1.0), perf_factors(1.25))
     assert sim.duration(BLUE, ("place", 2)) == pytest.approx(sim.cfg.place_base_time / 1.25)
     assert sim.duration(RED, ("climb",)) == sim.cfg.climb_time
     for team in (RED, BLUE):
@@ -181,7 +182,19 @@ def test_perf_scales_speed_and_action_time():
         r.level, r.x, r.y = 1, (2.0 if team else -2.0), -2.0
         y0 = r.y
         sim.step({team: Command(move=(0, 1))})
-        assert r.y - y0 == pytest.approx(sim.cfg.robot_speed * sim.cfg.dt * sim.perf[team])
+        assert r.y - y0 == pytest.approx(sim.cfg.robot_speed * sim.cfg.dt * (1.25 if team else 1.0))
+
+
+def test_perf_parameters_are_independent():
+    sim = Sim(seed=0, perf=(1.0, {"robot_speed": 1.2, "flip_time": 0.8}))
+    c = sim.cfg
+    assert sim.speed(BLUE) == pytest.approx(c.robot_speed * 1.2)
+    assert sim.duration(BLUE, ("flip", 6)) == pytest.approx(c.flip_time / 0.8)
+    assert sim.duration(BLUE, ("climb",)) == c.climb_time  # 没写的参数不变
+    assert sim.speed(RED) == c.robot_speed
+    f = random_perf(random.Random(0), 0.3)
+    assert set(f) == set(PERF_KEYS) and len(set(f.values())) == len(PERF_KEYS)
+    assert all(0.7 <= v <= 1.3 for v in f.values())
 
 
 def test_planner_only_starts_what_it_can_finish():
