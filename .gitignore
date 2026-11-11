@@ -1,1 +1,4 @@
 Conventional_Commits.md
+__pycache__/
+.pytest_cache/
+runs/

@@ -1,0 +1,39 @@
+"""demo 的全部可调参数。人工操作与神经网络共用同一套。"""
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Config:
+    match_time: float = 180.0
+    dt: float = 0.1
+
+    # BR
+    robot_radius: float = 0.35
+    robot_speed: float = 1.5      # m/s，全向
+    reach: float = 0.9            # 机器人中心到目标中心的最大操作距离
+    carry_limit: int = 2
+    arrive_time: float = 6.0      # 开局从启动区到达 L1 的耗时
+    climb_time: float = 3.0       # L1 <-> L2
+    pick_time: float = 1.5        # 传递区拿取，每个
+    place_base_time: float = 2.0
+    place_middle_time: float = 2.5
+    place_top_time: float = 3.0
+    flip_time: float = 5.0
+    stone_pick_time: float = 1.5
+    stone_place_time: float = 3.0
+
+    # TR：固定周期、固定顺序投放，每批为 (地块数, 天空块数)
+    tr_first_delivery: float = 6.0
+    tr_period: float = 12.0
+    tr_cycle: tuple = ((2, 0), (1, 1))
+    blocks_per_team: int = 20
+    tops_per_team: int = 6
+    transfer_capacity: int = 6    # 传递区最多同时存放的物品数，满了 TR 就等
+    stone_fetch_time: float = 15.0  # 解锁保护法则后 TR 把五色石送到传递区的耗时
+
+    # 分值（规则 8.1）
+    carry_points: int = 5
+    base_points: tuple = (10, 20)    # (L1, L2)
+    middle_points: tuple = (20, 40)
+    top_points: tuple = (40, 80)
+    stone_points: int = 250
