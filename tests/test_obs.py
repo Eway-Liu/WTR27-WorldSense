@@ -1,10 +1,12 @@
 import numpy as np
+import pytest
 
 from worldsense.baselines import make
 from worldsense.field import BLUE, RED, SITES
 from worldsense.match import Match
 from worldsense.obs import MIRROR, OBS_DIM, encode, encode_mask, to_real
 from worldsense.pilot import N_MACROS, PLACE_BLOCK
+from worldsense.sim import Sim
 
 
 def test_mirror_matches_geometry():
@@ -35,3 +37,10 @@ def test_both_teams_see_a_mirrored_game_identically():
         assert o1.shape == (OBS_DIM,)
         np.testing.assert_allclose(o1, o2, atol=1e-6)
         assert (k1 == k2).all()
+
+
+def test_perf_is_observed_from_own_view():
+    sim = Sim(seed=0, perf=(1.0, 1.3))
+    red, blue = encode(sim, RED), encode(sim, BLUE)
+    assert red[8] == 0 and red[16] == pytest.approx(1.0)
+    assert blue[8] == pytest.approx(1.0) and blue[16] == 0

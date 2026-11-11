@@ -49,14 +49,15 @@ class Robot:
 
 
 class Sim:
-    def __init__(self, cfg=None, seed=None):
+    def __init__(self, cfg=None, seed=None, perf=(1.0, 1.0)):
         self.cfg = cfg or Config()
         self.rng = random.Random(seed)
+        self.perf = tuple(perf)  # 每队 BR 的性能系数：移动速度乘、动作耗时除
         c = self.cfg
         self.tick = 0
         self.towers = [Tower() for _ in SITES]
-        self.robots = [Robot(t, *START[t], action=("arrive",), left=c.arrive_time,
-                             total=c.arrive_time) for t in (RED, BLUE)]
+        self.robots = [Robot(t, *START[t], action=("arrive",), left=c.arrive_time / self.perf[t],
+                             total=c.arrive_time / self.perf[t]) for t in (RED, BLUE)]
         self.transfer = [{BLOCK: 0, TOP: 0} for _ in range(2)]
         self.delivered = [{BLOCK: 0, TOP: 0} for _ in range(2)]
         self.next_delivery = [c.tr_first_delivery] * 2
@@ -95,14 +96,19 @@ class Sim:
 
     # ---------- 动作 ----------
 
+    def speed(self, team):
+        return self.cfg.robot_speed * self.perf[team]
+
     def duration(self, team, a):
         c = self.cfg
         kind = a[0]
         if kind == "place":
-            return c.place_middle_time if self.towers[a[1]].blocks else c.place_base_time
-        return {"pick": c.pick_time, "top": c.place_top_time, "flip": c.flip_time,
-                "pick_stone": c.stone_pick_time, "stone": c.stone_place_time,
-                "climb": c.climb_time}[kind]
+            d = c.place_middle_time if self.towers[a[1]].blocks else c.place_base_time
+        else:
+            d = {"pick": c.pick_time, "top": c.place_top_time, "flip": c.flip_time,
+                 "pick_stone": c.stone_pick_time, "stone": c.stone_place_time,
+                 "climb": c.climb_time}[kind]
+        return d / self.perf[team]
 
     def _near(self, r, p):
         return math.hypot(r.x - p[0], r.y - p[1]) <= self.cfg.reach + 1e-9
@@ -227,7 +233,7 @@ class Sim:
         n = math.hypot(dx, dy)
         if n < 1e-9:
             return
-        k = self.cfg.robot_speed * self.cfg.dt / max(n, 1.0)
+        k = self.speed(r.team) * self.cfg.dt / max(n, 1.0)
         dx, dy = dx * k, dy * k
         for nx, ny in ((r.x + dx, r.y + dy), (r.x + dx, r.y), (r.x, r.y + dy)):
             if self._free(r, r.level, nx, ny):

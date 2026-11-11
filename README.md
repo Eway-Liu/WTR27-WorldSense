@@ -87,7 +87,7 @@ python play.py --blue runs/demo/best.pt         # 人（红）对神经网络（
 python play.py --red flipper --blue runs/demo/best.pt --speed 4   # 观战，4 倍速
 ```
 
-`--red` / `--blue` 可以是 `human`、规则基线名（`home`、`l2`、`flipper`、`random`）或模型文件路径。
+`--red` / `--blue` 可以是 `human`、规则基线名（`home`、`l2`、`flipper`、`planner`、`random`）或模型文件路径。`--red-perf` / `--blue-perf` 调整一方 BR 的性能系数（如 `--blue-perf 1.3` 让蓝方移动和动作都快 30%）。
 
 | 按键 | 作用 |
 | --- | --- |
@@ -107,8 +107,11 @@ python train.py --hours 12            # PPO 自博弈，结果写到 runs/demo/
 python train.py --hours 6 --resume    # 从 runs/demo/latest.pt 接着训练
 tensorboard --logdir runs             # 胜率、分差曲线
 python evaluate.py runs/demo/best.pt  # 对各规则基线的胜率、比分、建塔位置分布
+python evaluate.py runs/demo/best.pt --opp-perf 1.3   # 对手 BR 快 30% 时
 pytest                                # 单元测试
 ```
+
+训练时的对手是当前自己、历史快照和规则基线，其中 `planner` 会按"得分 / 耗时"挑动作并在终局抢封顶和翻转；每局对手 BR 的性能系数在 ±30% 内随机，网络能观测到双方的性能系数。评估时对每个基线各打两组（对手性能相同、对手快 30%）。
 
 `runs/` 不进 git，模型文件（`runs/demo/best.pt`，约 400 KB）需要自行拷贝给组员。
 

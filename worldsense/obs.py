@@ -10,7 +10,7 @@ from .pilot import N_MACROS, N_SITES, PLACE_BLOCK, mask
 from .sim import BLOCK, TOP
 
 MIRROR = (2, 3, 0, 1, 4, 5, 8, 9, 6, 7)  # 东西镜像后的建塔处编号
-OBS_DIM = 1 + 2 * 7 + N_SITES * 7 + 2 * 10 + 1
+OBS_DIM = 1 + 2 * 8 + N_SITES * 7 + 2 * 10 + 1
 
 
 def to_real(team, m):
@@ -35,7 +35,8 @@ def encode(sim, team):
     f = [(c.match_time - t) / c.match_time]
     for r in (sim.robots[team], sim.robots[1 - team]):
         f += [sgn * r.x / 3, r.y / 3, r.level == 2, r.items.count(BLOCK) / 2,
-              TOP in r.items, r.stone, r.left / 5 if r.action else 0.0]
+              TOP in r.items, r.stone, r.left / 5 if r.action else 0.0,
+              (sim.perf[r.team] - 1) / 0.3]
     for i in range(N_SITES):
         tw = sim.towers[MIRROR[i] if team == BLUE else i]
         b = tw.blocks + [None, None]
