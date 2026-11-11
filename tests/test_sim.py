@@ -203,3 +203,34 @@ def test_baselines_play_full_matches(a, b):
         assert len(r.items) <= sim.cfg.carry_limit
         assert legal(r.team, r.level, r.x, r.y, sim.cfg.robot_radius - 0.01)
     assert max(sim.scores()) > 200
+
+
+def test_human_controls(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    import pygame
+    from worldsense.ui import Game
+
+    g = Game("human", ("l2", make("l2")), seed=1)
+    sim, me = g.sim, g.sim.robots[RED]
+
+    def press(key):
+        g.handle(pygame.event.Event(pygame.KEYDOWN, key=key))
+        g.handle(pygame.event.Event(pygame.KEYUP, key=key))
+        g.update(0.1)
+        while me.action is not None:
+            g.update(0.1)
+
+    def hold(key, seconds):
+        g.handle(pygame.event.Event(pygame.KEYDOWN, key=key))
+        g.update(seconds)
+        g.handle(pygame.event.Event(pygame.KEYUP, key=key))
+
+    g.update(8.0)                      # 入场并等第一批地块
+    press(pygame.K_e)
+    press(pygame.K_e)
+    assert me.items == [BLOCK, BLOCK]
+    hold(pygame.K_s, 0.6)              # 往南走到 1 号建塔处旁
+    press(pygame.K_e)
+    press(pygame.K_e)
+    assert sim.towers[1].blocks == [RED, RED] and me.items == []
+    g.draw()
