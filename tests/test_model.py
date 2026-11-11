@@ -99,3 +99,20 @@ def test_collect_and_update_run():
     assert info["steps"] == sum(len(e[2]) for e in episodes)
     assert np.isfinite([info["v_loss"], info["entropy"]]).all()
     assert any(not torch.equal(a, b) for a, b in zip(state.values(), net.state_dict().values()))
+
+
+def test_device_preference(monkeypatch):
+    for cuda, mps, want in ((True, True, "cuda"), (False, True, "mps"), (False, False, "cpu")):
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda)
+        monkeypatch.setattr(torch.backends.mps, "is_available", lambda: mps)
+        assert train.pick_device() == want
+
+
+def test_evaluate_against_baseline_and_model():
+    torch.manual_seed(0)
+    state = train.cpu_state(Net(32))
+    name, perf, wins, draws, diff = train.evaluate((state, 32, "random", 1.6, 4, 0))
+    assert (name, perf) == ("random", 1.6) and 0 <= wins + draws <= 4
+    # 同一个模型自己打自己：红蓝各半，分差互相抵消
+    name, _, wins, draws, diff = train.evaluate((state, 32, ("best", state), 1.0, 4, 0))
+    assert name == "best" and wins + draws <= 4

@@ -6,8 +6,11 @@
 
 每轮由多个进程各打若干整局比赛（对手：当前自己 / 历史快照 / 规则基线），
 每局对手 BR 的各项性能参数（移动速度、各动作耗时）各自在 1±OPP_PERF 内独立随机。
-主进程在 GPU（有的话）上做 PPO 更新。评估时对每个规则基线各打两组：对手性能相同、
-对手性能 +30%；best.pt 是两组平均胜率（其次分差）最高的模型。
+主进程做 PPO 更新，设备依次选 CUDA、MPS、CPU。
+
+评估时对每个规则基线按对手性能系数 EVAL_PERF 各打一组。对规则基线的平均胜率很快就到
+100%，分不出模型好坏，所以 best.pt 按"让分阶梯"选：对最强的两个基线（HARD）、对手所有
+性能参数快 30% / 60% / 100% 时的平均胜率（其次分差）。另外记录新模型对当前 best.pt 的胜率。
 """
 import argparse
 import csv
@@ -32,7 +35,14 @@ REWARD_SCALE, WIN_BONUS = 200.0, 1.0
 P_SELF, P_SNAPSHOT = 0.5, 0.2   # 其余对规则基线
 MAX_SNAPSHOTS = 20
 OPP_PERF = 0.3                  # 对手各性能参数系数的随机范围（各自独立）
-EVAL_PERF = (1.0, 1.0 + OPP_PERF)  # 评估时对手的性能系数（所有参数同一个）
+EVAL_PERF = (1.0, 1.3, 1.6, 2.0)  # 评估时对手的性能系数（所有参数同一个）
+HARD = ("flipper", "planner")     # 让分阶梯用的基线
+
+
+def pick_device():
+    if torch.cuda.is_available():
+        return "cuda"
+    return "mps" if torch.backends.mps.is_available() else "cpu"
 
 
 def _net(state, hidden):
@@ -118,15 +128,24 @@ def collect(args):
 
 
 def evaluate(args):
-    """对一个规则基线打 n 局（红蓝各半），返回 (基线名, 对手性能, 胜, 平, 平均分差)。"""
-    state, hidden, name, opp_perf, n, seed = args
+    """对一个对手打 n 局（红蓝各半），返回 (对手名, 对手性能, 胜, 平, 平均分差)。
+
+    opp 为规则基线名，或 ("best", 权重)：与另一个模型对战。模型对模型时双方都按概率采样，
+    否则两个确定性策略每局几乎打成一样，胜率只取决于同 tick 抢先的随机数。
+    """
+    state, hidden, opp, opp_perf, n, seed = args
     torch.set_num_threads(1)
-    policy = NetPolicy(_net(state, hidden))
+    torch.manual_seed(seed)
+    if isinstance(opp, str):
+        name, other, policy = opp, None, NetPolicy(_net(state, hidden))
+    else:
+        name, other = opp[0], NetPolicy(_net(opp[1], hidden), greedy=False)
+        policy = NetPolicy(_net(state, hidden), greedy=False)
     wins = draws = total = 0
     for i in range(n):
         side = i % 2
         pols = [None, None]
-        pols[side], pols[1 - side] = policy, make(name, seed + i)
+        pols[side], pols[1 - side] = policy, other or make(name, seed + i)
         perf = [1.0, 1.0]
         perf[1 - side] = opp_perf
         s = play(pols, seed=seed + i, perf=perf).scores()
@@ -176,7 +195,8 @@ def update(net, opt, episodes, device):
             k = keep[idx]
             logits, v, _ = net(obs[idx], msk[idx])
             dist = torch.distributions.Categorical(logits=logits[k])
-            ratio = (dist.log_prob(act[idx][k]) - logp[idx][k]).exp()
+            log_ratio = dist.log_prob(act[idx][k]) - logp[idx][k]
+            ratio = log_ratio.exp()
             a = adv[idx][k]
             pi_loss = -torch.min(ratio * a, ratio.clamp(1 - CLIP, 1 + CLIP) * a).mean()
             v_loss = (v[k] - ret[idx][k]).pow(2).mean()
@@ -187,7 +207,10 @@ def update(net, opt, episodes, device):
             torch.nn.utils.clip_grad_norm_(net.parameters(), 0.5)
             opt.step()
     net.eval()
+    # kl / clip_frac：最后一批上新旧策略的差距，持续偏大说明每轮更新走得太远
     return {"steps": len(flat), "v_loss": v_loss.item(), "entropy": ent.item(),
+            "kl": -log_ratio.mean().item(),
+            "clip_frac": ((ratio - 1).abs() > CLIP).float().mean().item(),
             "ep_return": float(np.mean([e[5].sum() for e in episodes]))}
 
 
@@ -209,24 +232,26 @@ def main():
     args = ap.parse_args()
 
     os.makedirs(args.run, exist_ok=True)
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = pick_device()
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
-    it, steps, best, snapshots = 0, 0, -1.0, []
+    it, steps, best, snapshots, best_state = 0, 0, -1.0, [], None
     latest = os.path.join(args.run, "latest.pt")
-    ck = torch.load(latest, map_location=device, weights_only=True) if args.resume else None
+    # 读到 CPU 上：快照和 best_state 要发给采样进程；优化器状态在 load_state_dict 时会跟到参数所在设备
+    ck = torch.load(latest, map_location="cpu", weights_only=True) if args.resume else None
     net = (build(ck) if ck else Net()).to(device)
     opt = torch.optim.Adam(net.parameters(), lr=LR)
     if ck:
         opt.load_state_dict(ck["opt"])
         it, steps, best, snapshots = ck["iter"], ck["steps"], ck["best"], ck["snapshots"]
+        best_state = ck.get("best_state")
 
     from torch.utils.tensorboard import SummaryWriter
     tb = SummaryWriter(args.run)
     log_path = os.path.join(args.run, "eval.csv")
     if not (args.resume and os.path.exists(log_path)):
         with open(log_path, "w", newline="") as f:
-            csv.writer(f).writerow(["iter", "steps", "hours", "mean_win"]
+            csv.writer(f).writerow(["iter", "steps", "hours", "ladder", "mean_win", "vs_best"]
                                    + [f"{k}_{n}_x{p}" for p in EVAL_PERF for k in ("win", "diff")
                                       for n in NAMES])
     print(f"device={device} workers={args.workers} games/iter={args.workers * args.games} run={args.run}")
@@ -234,7 +259,7 @@ def main():
     def save(path, full=True):
         ck = {"model": cpu_state(net), "arch": net.arch(), "iter": it, "steps": steps}
         if full:  # 续训需要的状态
-            ck.update(opt=opt.state_dict(), best=best, snapshots=snapshots)
+            ck.update(opt=opt.state_dict(), best=best, snapshots=snapshots, best_state=best_state)
         torch.save(ck, path)
 
     t0 = time.time()
@@ -247,7 +272,7 @@ def main():
             info = update(net, opt, episodes, device)
             it, steps = it + 1, steps + info["steps"]
             hours = (time.time() - t0) / 3600
-            for k in ("v_loss", "entropy", "ep_return"):
+            for k in ("v_loss", "entropy", "ep_return", "kl", "clip_frac"):
                 tb.add_scalar(f"train/{k}", info[k], steps)
             print(f"iter {it:5d}  steps {steps:10d}  {hours:5.2f}h  return {info['ep_return']:+.2f}"
                   f"  entropy {info['entropy']:.2f}  v_loss {info['v_loss']:.3f}", flush=True)
@@ -258,31 +283,43 @@ def main():
                 keys = [(name, p) for p in EVAL_PERF for name in NAMES]
                 per = max(1, args.workers // len(keys))
                 n = -(-args.eval_games // per)
-                res = pool.map(evaluate, [(state, net.hidden, name, p, n, rng.randrange(1 << 30))
-                                          for name, p in keys for _ in range(per)])
+                jobs = [(state, net.hidden, name, p, n, rng.randrange(1 << 30))
+                        for name, p in keys for _ in range(per)]
+                if best_state is not None:  # 与当前 best.pt 对战
+                    jobs.append((state, net.hidden, ("best", best_state), 1.0, n * per,
+                                 rng.randrange(1 << 30)))
+                res = pool.map(evaluate, jobs)
                 win = {k: np.mean([(w + d / 2) / n for nm, p, w, d, _ in res if (nm, p) == k]) for k in keys}
                 dif = {k: np.mean([x for nm, p, _, _, x in res if (nm, p) == k]) for k in keys}
                 mean_win = float(np.mean(list(win.values())))
+                hard = [(name, p) for p in EVAL_PERF[1:] for name in HARD]
+                ladder = float(np.mean([win[k] for k in hard]))
+                vs_best = [(w + d / 2) / (n * per) for nm, _, w, d, _ in res if nm == "best"]
                 for name, p in keys:
                     tb.add_scalar(f"eval_x{p}/win_{name}", win[name, p], steps)
                     tb.add_scalar(f"eval_x{p}/diff_{name}", dif[name, p], steps)
+                tb.add_scalar("eval/ladder", ladder, steps)
                 tb.add_scalar("eval/mean_win", mean_win, steps)
+                if vs_best:
+                    tb.add_scalar("eval/win_vs_best", vs_best[0], steps)
                 with open(log_path, "a", newline="") as f:
-                    csv.writer(f).writerow([it, steps, f"{hours:.3f}", f"{mean_win:.3f}"]
+                    csv.writer(f).writerow([it, steps, f"{hours:.3f}", f"{ladder:.3f}", f"{mean_win:.3f}",
+                                            f"{vs_best[0]:.3f}" if vs_best else ""]
                                            + [x for p in EVAL_PERF for x in
                                               [f"{win[n_, p]:.3f}" for n_ in NAMES]
                                               + [f"{dif[n_, p]:.0f}" for n_ in NAMES]])
                 for p in EVAL_PERF:
                     print(f"  eval 对手x{p}  " + "  ".join(f"{n_} {win[n_, p]:.0%} ({dif[n_, p]:+.0f})"
                                                            for n_ in NAMES), flush=True)
-                print(f"  eval mean {mean_win:.1%}", flush=True)
-                rank = mean_win + float(np.mean(list(dif.values()))) / 1e4  # 胜率相同时比分差
+                print(f"  eval 让分阶梯 {ladder:.1%}  基线平均 {mean_win:.1%}"
+                      + (f"  对 best.pt {vs_best[0]:.0%}" if vs_best else ""), flush=True)
+                rank = ladder + float(np.mean([dif[k] for k in hard])) / 1e4  # 胜率相同时比分差
                 if rank > best:
-                    best = rank
+                    best, best_state = rank, state
                     save(os.path.join(args.run, "best.pt"), full=False)
                 save(latest)
     save(latest)
-    print(f"done -> {os.path.join(args.run, 'best.pt')}（对规则基线最好）、{latest}（最新）")
+    print(f"done -> {os.path.join(args.run, 'best.pt')}（让分阶梯最高）、{latest}（最新）")
 
 
 if __name__ == "__main__":
