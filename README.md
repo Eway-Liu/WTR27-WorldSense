@@ -64,3 +64,71 @@ actions = [
     "WAIT_OR_REPOSITION"
 ]
 ```
+
+# Demo：仿真对战与神经网络决策
+
+用一个简化的 2D 比赛仿真验证"结构化 World State → 神经网络高层决策"的思路：网络只输出高层动作（去哪座塔放什么、翻谁的塔顶、取放五色石），移动与取放由执行器完成。组员可以用键盘操作一台 BR 与网络对抗。
+
+## 安装
+
+```bash
+conda create -n WTR-27 python=3.12
+conda activate WTR-27
+pip install -r environment.txt
+```
+
+有 NVIDIA 显卡的机器先按 [PyTorch 官网](https://pytorch.org/get-started/locally/) 安装 CUDA 版 torch，再执行最后一步。
+
+## 对战
+
+```bash
+python play.py                                  # 人（红）对规则基线 l2（蓝）
+python play.py --blue runs/demo/best.pt         # 人（红）对神经网络（蓝）
+python play.py --red flipper --blue runs/demo/best.pt --speed 4   # 观战，4 倍速
+```
+
+`--red` / `--blue` 可以是 `human`、规则基线名（`home`、`l2`、`flipper`、`random`）或模型文件路径。
+
+| 按键 | 作用 |
+| --- | --- |
+| W A S D | 移动 |
+| E | 交互：拿地块 / 放地块 / 放天空块 / 接、放五色石（取最近的目标） |
+| R | 拿天空块 |
+| F | 翻转对方塔顶 |
+| 空格 | 上 / 下 L2 |
+| P / 回车 / Esc | 暂停 / 重开 / 退出 |
+
+右侧面板会显示当前可用的操作、双方得分、保护法则与五色石状态，以及 AI 当前的意图。
+
+## 训练与评估
+
+```bash
+python train.py --hours 12            # PPO 自博弈，结果写到 runs/demo/
+python train.py --hours 6 --resume    # 从 runs/demo/latest.pt 接着训练
+tensorboard --logdir runs             # 胜率、分差曲线
+python evaluate.py runs/demo/best.pt  # 对各规则基线的胜率、比分、建塔位置分布
+pytest                                # 单元测试
+```
+
+`runs/` 不进 git，模型文件（`runs/demo/best.pt`，约 400 KB）需要自行拷贝给组员。
+
+## 仿真的假设
+
+- 规则按 V3 简化：10 座建塔处（每队 2 座专属、2 座 L1 公共、4 座 L2 公共）、塔基/中段/塔顶计分、翻转夺塔、保护法则与五色石（250 分）；不模拟犯规、重试和动作失误。
+- TR 不建模，只按固定周期、固定顺序往传递区送地块和天空块。
+- BR 有体积、互相挡路；观测是完美真值。
+- 机器人速度、取放耗时、TR 周期等参数都在 `worldsense/config.py`，可按实车数据修改后重新训练。
+
+## 代码结构
+
+| 文件 | 内容 |
+| --- | --- |
+| `worldsense/config.py` | 机器人与比赛参数 |
+| `worldsense/field.py` | 场地几何、建塔处位置 |
+| `worldsense/sim.py` | 比赛仿真（原子动作、计分、保护法则、TR 送料） |
+| `worldsense/pilot.py` | 35 个高层动作及其执行器（寻路、避让） |
+| `worldsense/baselines.py` | 规则基线策略 |
+| `worldsense/obs.py` | World State 向量编码（红蓝镜像共用一个网络） |
+| `worldsense/model.py` | 策略 / 价值网络 |
+| `worldsense/ui.py`、`play.py` | pygame 对战界面 |
+| `train.py`、`evaluate.py` | 训练与批量评估 |
