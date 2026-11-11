@@ -27,11 +27,23 @@ class Match:
             sim.step({t: self.pilots[t].command(sim) for t in (RED, BLUE)})
 
 
+class Agent:
+    """策略 + 执行器：每个 tick 给出一台 BR 的 Command。"""
+
+    def __init__(self, team, policy, seed=None):
+        self.team, self.policy = team, policy
+        self.pilot = Pilot(team, seed)
+
+    def command(self, sim):
+        if self.pilot.idle and sim.robots[self.team].action is None:
+            self.pilot.set(sim, self.policy(sim, self.team))
+        return self.pilot.command(sim)
+
+
 def play(policies, cfg=None, seed=None):
     """policies: [红方策略, 蓝方策略]，各为 f(sim, team) -> 高层动作。返回终局 Sim。"""
-    m = Match(cfg, seed)
-    while not m.sim.done:
-        for t in m.pending():
-            m.assign(t, policies[t](m.sim, t))
-        m.run()
-    return m.sim
+    sim = Sim(cfg or Config(), seed)
+    agents = [Agent(t, policies[t], None if seed is None else seed * 2 + t) for t in (RED, BLUE)]
+    while not sim.done:
+        sim.step({a.team: a.command(sim) for a in agents})
+    return sim
