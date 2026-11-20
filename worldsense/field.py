@@ -7,6 +7,7 @@ RED, BLUE = 0, 1
 
 L1_HALF = 3.0       # L1 为 6 m x 6 m（含围栏）
 L2_HALF = 1.5       # L2 为 3 m x 3 m
+L2_HEIGHT = 0.30    # L2 高出 L1 300 mm
 FENCE = 0.05
 SITE = 0.5          # 建塔处边长
 PEDESTAL_R = 0.135  # 中央基座半径
@@ -32,6 +33,7 @@ SITES = (
 )
 
 PEDESTAL = (0.0, 0.0)
+PEDESTAL_HEIGHT = 0.8
 # 传递区靠 L1 一侧的边缘中点，BR 在 L1 上伸入传递区拿取
 TRANSFER = ((-L1_HALF, -1.3), (L1_HALF, -1.3))
 START = ((-2.5, -1.3), (2.5, -1.3))

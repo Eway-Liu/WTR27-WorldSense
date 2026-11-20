@@ -17,8 +17,9 @@ import random
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .config import Config, perf_factors
+from .config import Config, action_perf_key, perf_factors
 from .field import BLUE, L2_HALF, PEDESTAL, RED, SITES, START, TRANSFER, legal
+from .perception import Perception
 
 BLOCK, TOP = "block", "top"
 
@@ -46,6 +47,20 @@ class Robot:
     action: Optional[tuple] = None
     left: float = 0.0   # 当前动作剩余时间
     total: float = 0.0  # 当前动作总时长
+    heading: tuple = (1.0, 0.0)
+
+
+def construction_scores(cfg, towers, pedestal):
+    scores = [0, 0]
+    for site, tower in zip(SITES, towers):
+        lv = site.level - 1
+        for owner, points in zip(tower.blocks, (cfg.base_points, cfg.middle_points)):
+            scores[owner] += points[lv]
+        if tower.top is not None:
+            scores[tower.top] += cfg.top_points[lv]
+    if pedestal is not None:
+        scores[pedestal] += cfg.stone_points
+    return scores
 
 
 class Sim:
@@ -58,8 +73,10 @@ class Sim:
         self.tick = 0
         self.towers = [Tower() for _ in SITES]
         arrive = [c.arrive_time / self.perf[t]["robot_speed"] for t in (RED, BLUE)]  # 入场是走过来的
-        self.robots = [Robot(t, *START[t], action=("arrive",), left=arrive[t], total=arrive[t])
+        self.robots = [Robot(t, *START[t], action=("arrive",), left=arrive[t], total=arrive[t],
+                             heading=((1.0 if t == RED else -1.0), 0.0))
                        for t in (RED, BLUE)]
+        self.views = [Perception(c) for _ in (RED, BLUE)]
         self.transfer = [{BLOCK: 0, TOP: 0} for _ in range(2)]
         self.delivered = [{BLOCK: 0, TOP: 0} for _ in range(2)]
         self.next_delivery = [c.tr_first_delivery] * 2
@@ -69,7 +86,7 @@ class Sim:
         self.stone_ready = [False, False]  # 五色石在传递区等待交接
         self.pedestal = None               # 把五色石放上中央基座的队伍
         self.events = []                   # (t, team, action, success)
-        # 决策层的状态，由 Pilot 填写，供观测编码使用
+        # 决策层的状态，由 Pilot 填写
         self.macro = [None, None]          # 正在执行的高层动作 (编号, 开始时刻)
         self.last_macro = [None, None]     # 上一个高层动作 (编号, 是否成功, 开始时刻)
 
@@ -84,17 +101,9 @@ class Sim:
     # ---------- 计分 ----------
 
     def scores(self):
-        c = self.cfg
-        s = [c.carry_points * sum(d.values()) for d in self.delivered]
-        for site, tw in zip(SITES, self.towers):
-            lv = site.level - 1
-            for owner, pts in zip(tw.blocks, (c.base_points, c.middle_points)):
-                s[owner] += pts[lv]
-            if tw.top is not None:
-                s[tw.top] += c.top_points[lv]
-        if self.pedestal is not None:
-            s[self.pedestal] += c.stone_points
-        return s
+        s = construction_scores(self.cfg, self.towers, self.pedestal)
+        return [points + self.cfg.carry_points * sum(delivered.values())
+                for points, delivered in zip(s, self.delivered)]
 
     def full_towers(self, team):
         return [i for i, tw in enumerate(self.towers) if tw.top == team]
@@ -110,14 +119,8 @@ class Sim:
         return self.param(team, "robot_speed")
 
     def duration(self, team, a):
-        kind = a[0]
-        if kind == "place":
-            key = "place_middle_time" if self.towers[a[1]].blocks else "place_base_time"
-        else:
-            key = {"pick": "pick_time", "top": "place_top_time", "flip": "flip_time",
-                   "pick_stone": "stone_pick_time", "stone": "stone_place_time",
-                   "climb": "climb_time"}[kind]
-        return self.param(team, key)
+        has_base = a[0] == "place" and bool(self.towers[a[1]].blocks)
+        return self.param(team, action_perf_key(a, has_base))
 
     def _near(self, r, p):
         return math.hypot(r.x - p[0], r.y - p[1]) <= self.cfg.reach + 1e-9
@@ -210,7 +213,8 @@ class Sim:
             self.stone_ready = [False, False]
             self.stone_eta = [None, None]
         elif kind == "climb":
-            r.level, r.x, r.y = self.climb_target(team)
+            r.level, x, y = self.climb_target(team)
+            self._move_to(r, x, y)
         else:
             tw = self.towers[a[1]]
             if kind == "place":
@@ -237,6 +241,14 @@ class Sim:
 
     # ---------- 推进 ----------
 
+    @staticmethod
+    def _move_to(r, x, y):
+        dx, dy = x - r.x, y - r.y
+        length = math.hypot(dx, dy)
+        if length > 1e-9:
+            r.heading = (dx / length, dy / length)
+        r.x, r.y = x, y
+
     def _move(self, r, mv):
         dx, dy = mv
         n = math.hypot(dx, dy)
@@ -246,7 +258,7 @@ class Sim:
         dx, dy = dx * k, dy * k
         for nx, ny in ((r.x + dx, r.y + dy), (r.x + dx, r.y), (r.x, r.y + dy)):
             if self._free(r, r.level, nx, ny):
-                r.x, r.y = nx, ny
+                self._move_to(r, nx, ny)
                 return
 
     def _tr(self):
@@ -296,3 +308,5 @@ class Sim:
             self._move(r, cmd.move)
         self.tick += 1
         self._tr()
+        for team, view in enumerate(self.views):
+            view.update(self, team)

@@ -21,6 +21,15 @@ def random_perf(rng, spread):
     return {k: rng.uniform(1 - spread, 1 + spread) for k in PERF_KEYS}
 
 
+def action_perf_key(action, has_base=False):
+    kind = action[0]
+    if kind == "place":
+        return "place_middle_time" if has_base else "place_base_time"
+    return {"pick": "pick_time", "top": "place_top_time", "flip": "flip_time",
+            "pick_stone": "stone_pick_time", "stone": "stone_place_time",
+            "climb": "climb_time"}[kind]
+
+
 @dataclass(frozen=True)
 class Config:
     match_time: float = 180.0
@@ -56,3 +65,7 @@ class Config:
     middle_points: tuple = (20, 40)
     top_points: tuple = (40, 80)
     stone_points: int = 250
+
+    # 感知：相机相对所在平台的高度、塔位与基座记忆的置信度半衰期
+    camera_height: float = 0.25
+    observation_half_life: float = 15.0

@@ -54,7 +54,7 @@ def macro_of(a):
     return None
 
 
-def valid(sim, team, m):
+def valid(sim, team, m, view=None, *, check_target=True):
     """高层动作当前是否有意义（不要求机器人已到位）。"""
     r, c = sim.robots[team], sim.cfg
     room = len(r.items) < c.carry_limit and not r.stone
@@ -67,20 +67,22 @@ def valid(sim, team, m):
     if m == PICK_STONE:
         return sim.stone_ready[team] and not r.items and not r.stone
     if m == PLACE_STONE:
-        return r.stone and sim.pedestal is None
+        pedestal = sim.pedestal if view is None else view.pedestal
+        return r.stone and (not check_target or pedestal is None)
     kind, i = divmod(m - PLACE_BLOCK, N_SITES)
-    site, tw = SITES[i], sim.towers[i]
+    site = SITES[i]
     if site.owner == 1 - team:
         return False
+    tw = (sim.towers if view is None else view.towers)[i]
     if kind == 0:
-        return BLOCK in r.items and len(tw.blocks) < 2 and tw.top is None
+        return BLOCK in r.items and (not check_target or (len(tw.blocks) < 2 and tw.top is None))
     if kind == 1:
-        return TOP in r.items and len(tw.blocks) == 2 and tw.top is None
-    return tw.top == 1 - team and room
+        return TOP in r.items and (not check_target or (len(tw.blocks) == 2 and tw.top is None))
+    return room and (not check_target or tw.top == 1 - team)
 
 
-def mask(sim, team):
-    return [valid(sim, team, m) for m in range(N_MACROS)]
+def mask(sim, team, view=None):
+    return [valid(sim, team, m, view) for m in range(N_MACROS)]
 
 
 # ---------- 导航 ----------
@@ -199,11 +201,14 @@ class Pilot:
     def _plan(self, sim, a, shuffle=False, avoid=False):
         """选操作位并规划路线：[(kind, level, x, y)]，kind 为 'go' 或 'climb'。"""
         r, c = sim.robots[self.team], sim.cfg
-        o = sim.robots[1 - self.team]
+        opponent = sim.views[self.team].opponent
         best = None
         cands = stands(sim, self.team, a)
-        free = [s for s in cands if o.level != s[0]
-                or math.hypot(o.x - s[1], o.y - s[2]) >= 2 * c.robot_radius + 0.05]
+        free = cands
+        if opponent is not None:
+            ox, oy, olv = opponent[:3]
+            free = [s for s in cands if olv != s[0]
+                    or math.hypot(ox - s[1], oy - s[2]) >= 2 * c.robot_radius + 0.05]
         for lv, x, y in free or cands:  # 操作位全被对手占着时也先靠过去
             if lv == r.level:
                 cost, link = math.hypot(x - r.x, y - r.y), None
@@ -225,7 +230,7 @@ class Pilot:
             return None
         _, lv, x, y, link = best
         rad, pos = c.robot_radius, (r.x, r.y)
-        obs = lambda level: (o.x, o.y) if avoid and o.level == level else None
+        obs = lambda level: opponent[:2] if avoid and opponent and opponent[2] == level else None
         route = []
         if link:
             src, dst = link
@@ -252,7 +257,17 @@ class Pilot:
                 self._end(sim, done[-1])
                 return Command()
             self.fired = False  # 同一 tick 被对手抢先，动作没能开始
-        if not valid(sim, self.team, m) or sim.t - self.t0 > MACRO_TIMEOUT:
+        # 远处不可见的目标仍值得走近确认；到达操作距离后可就地检查。
+        view = sim.views[self.team]
+        check_target = True
+        if a[0] in ("place", "top", "flip"):
+            site = SITES[a[1]]
+            at_level = r.level == site.level or (a[0] == "place" and site.level == 2)
+            check_target = (view.towers[site.id].seen_tick == sim.tick
+                            or (at_level and sim._near(r, (site.x, site.y))))
+        elif a[0] == "stone":
+            check_target = view.pedestal_tick == sim.tick or (r.level == 2 and sim._near(r, PEDESTAL))
+        if not valid(sim, self.team, m, check_target=check_target) or sim.t - self.t0 > MACRO_TIMEOUT:
             self._end(sim, False)
             return Command()
         if sim.can(self.team, a):

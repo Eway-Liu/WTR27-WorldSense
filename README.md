@@ -46,7 +46,7 @@ state = {
 
 ## 状态空间
 
-接收视觉部分输入的状态空间。由于视觉存在遮挡和不确定性，策略还可以接收状态置信度或历史观测。
+策略接收带置信度的部分观测，包括塔位的最后可见状态、对手位置与意图、对手性能和比分估计。
 
 ## 动作空间
 
@@ -83,11 +83,11 @@ pip install -r environment.txt
 
 ```bash
 python play.py                                  # 人（红）对规则基线 l2（蓝）
-python play.py --blue runs/demo/best.pt         # 人（红）对神经网络（蓝）
-python play.py --red flipper --blue runs/demo/best.pt --speed 4   # 观战，4 倍速
+python play.py --blue runs/partial-obs/best.pt  # 人（红）对神经网络（蓝）
+python play.py --red flipper --blue runs/partial-obs/best.pt --speed 4   # 观战，4 倍速
 ```
 
-`--red` / `--blue` 可以是 `human`、规则基线名（`home`、`l2`、`flipper`、`planner`、`random`）或模型文件路径。`--red-perf` / `--blue-perf` 调整一方 BR 的性能系数（如 `--blue-perf 1.3` 让蓝方移动和动作都快 30%）。人工一方只有在做取放等原子动作时，网络才看得到它的意图。
+`--red` / `--blue` 可以是 `human`、规则基线名（`home`、`l2`、`flipper`、`planner`、`random`）或模型文件路径。`--red-perf` / `--blue-perf` 调整一方 BR 的性能系数（如 `--blue-perf 1.3` 让蓝方移动和动作都快 30%）。相机能看到对手正在取放或翻塔时，网络会收到相应的意图线索。
 
 | 按键 | 作用 |
 | --- | --- |
@@ -103,29 +103,31 @@ python play.py --red flipper --blue runs/demo/best.pt --speed 4   # 观战，4 �
 ## 训练与评估
 
 ```bash
-python train.py --hours 12            # PPO 自博弈，结果写到 runs/demo/
-python train.py --hours 6 --resume    # 从 runs/demo/latest.pt 接着训练
-tensorboard --logdir runs             # 胜率、分差曲线
-python evaluate.py runs/demo/best.pt  # 对各规则基线的胜率、比分、建塔位置分布
-python evaluate.py runs/demo/best.pt --opp-perf 1.3   # 对手 BR 快 30% 时
-pytest                                # 单元测试
+python train.py --hours 12 --run runs/partial-obs   # PPO 自博弈
+python train.py --hours 6 --run runs/partial-obs --resume
+tensorboard --logdir runs                          # 胜率、分差曲线
+python evaluate.py runs/partial-obs/best.pt         # 胜率、比分、建塔位置分布
+python evaluate.py runs/partial-obs/best.pt --opp-perf 1.3
+pytest
 ```
 
 训练时的对手是当前自己、历史快照和规则基线，其中 `planner` 会按"得分 / 耗时"挑动作并在终局抢封顶和翻转；每局对手 BR 的移动速度和各动作耗时各自在 ±30% 内独立随机。更新所用设备依次选 CUDA、MPS、CPU。
 
 评估时对每个基线按对手性能 x1.0 / x1.3 / x1.6 / x2.0 各打一组。对基线的平均胜率很快到 100%，所以 `best.pt` 按"让分阶梯"选：对 `flipper` 和 `planner`、对手所有参数快 30% / 60% / 100% 时的平均胜率（TensorBoard 里的 `eval/ladder`）。`eval/win_vs_best` 是新模型对当前 `best.pt` 的胜率。
 
-网络是 `Linear → GRU → 策略头 / 价值头`，GRU 的隐状态在一局内延续。观测 163 维，除场上状态外还包括：双方 BR 的实际移动速度与各动作耗时、对手正在执行的高层动作与目标建塔处、自己上一个高层动作及其成败。折扣按比赛时间计算（每秒 0.999），不按决策次数。
+网络是 `Linear → GRU → 策略头 / 价值头`，GRU 的隐状态在一局内延续。观测为 178 维，包含本方状态、对场上目标和对手的部分观测、估计分差，以及本方上一个高层动作和执行结果。奖励使用仿真计分，折扣按比赛时间计算（每秒 0.999）。
 
-模型文件里记录了网络结构和观测版本（`worldsense/obs.py` 的 `OBS_VERSION`）；改了观测的含义或顺序要把版本号加一，旧模型加载时会直接报错而不是悄悄读错输入。
+模型文件记录网络结构和观测版本。当前 `OBS_VERSION = 3`，此前的检查点需要重新训练。上面的命令使用独立的训练目录。
 
-`runs/` 不进 git，模型文件（`runs/demo/best.pt`，约 1.8 MB）需要自行拷贝给组员。
+`runs/` 不进 git，模型文件需要自行拷贝给组员。
 
 ## 仿真的假设
 
 - 规则按 V3 简化：10 座建塔处（每队 2 座专属、2 座 L1 公共、4 座 L2 公共）、塔基/中段/塔顶计分、翻转夺塔、保护法则与五色石（250 分）；不模拟犯规、重试和动作失误。
 - TR 不建模，只按固定周期、固定顺序往传递区送地块和天空块。
-- BR 有体积、互相挡路；观测是完美真值，包括对手的高层动作（实车上需要由意图预测模块给出）。
+- BR 有体积、互相挡路。相机覆盖最近一次实际移动方向前方 180°，停车时保留朝向，开局朝向场地内侧。默认相机高出所在平台 0.25 m，视线与高出 L1 0.30 m 的 L2 平台相交时会被挡住。塔位以固定的检测点计算视线。
+- 每队每个仿真 tick 独立更新视野。塔位离开视野后保留最后可见值，置信度默认每 15 秒减半，从未看到的塔位置信度为 0。神经网络的动作掩码也使用这份塔位记忆。规则基线用仿真状态做决策。
+- 对手位置只在可见时提供。意图由可见的取放或翻转动作近似推断。性能以配置标称值起步，依据连续目击的位移和完整动作耗时更新，每项参数有独立置信度。对手估计分来自记忆中的塔和基座状态，以及目击到的搬运数量下界，按各部分的分值覆盖估算置信度。
 - 机器人速度、取放耗时、TR 周期等参数都在 `worldsense/config.py`，可按实车数据修改后重新训练。
 
 ## 代码结构
@@ -137,7 +139,8 @@ pytest                                # 单元测试
 | `worldsense/sim.py` | 比赛仿真（原子动作、计分、保护法则、TR 送料） |
 | `worldsense/pilot.py` | 35 个高层动作及其执行器（寻路、避让） |
 | `worldsense/baselines.py` | 规则基线策略 |
-| `worldsense/obs.py` | World State 向量编码（红蓝镜像共用一个网络） |
+| `worldsense/perception.py` | 相机视野、遮挡、每队的塔位记忆和对手跟踪 |
+| `worldsense/obs.py` | 部分观测向量编码（红蓝镜像共用一个网络） |
 | `worldsense/model.py` | 策略 / 价值网络 |
 | `worldsense/ui.py`、`play.py` | pygame 对战界面 |
 | `train.py`、`evaluate.py` | 训练与批量评估 |

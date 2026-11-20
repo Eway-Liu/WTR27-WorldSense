@@ -2,17 +2,27 @@ import numpy as np
 import pytest
 
 from worldsense.baselines import make
-from worldsense.config import PERF_KEYS
+from worldsense.config import PERF_KEYS, Config
 from worldsense.field import BLUE, RED, SITES
 from worldsense.match import Match, play
-from worldsense.obs import (MACRO_DIM, MIRROR, N_KINDS, OBS_DIM, ROBOT_DIM, SPEED_SCALE, TIME_SCALE,
-                            encode, encode_mask, to_real)
-from worldsense.pilot import (FLIP_TOP, N_MACROS, PICK_BLOCK, PLACE_BLOCK, PLACE_STONE, PLACE_TOP,
-                              WAIT)
-from worldsense.sim import Sim
+from worldsense.obs import (MACRO_DIM, MIRROR, N_KINDS, OBS_DIM, PEDESTAL_DIM, ROBOT_DIM, SPEED_SCALE,
+                            SUPPLY_DIM, TIME_SCALE, TOWER_DIM, encode, encode_mask, to_real)
+from worldsense.pilot import FLIP_TOP, N_MACROS, PICK_BLOCK, PLACE_BLOCK, PLACE_TOP, WAIT, Pilot
+from worldsense.sim import BLOCK, TOP, Command, Sim, Tower
 
-OPP = OBS_DIM - 2 * MACRO_DIM - 3   # 对手意图段的起点
-LAST = OPP + MACRO_DIM + 1          # 自己上一个高层动作段的起点
+POSE_CONF = 1 + 2 * ROBOT_DIM
+PERF_CONF = slice(POSE_CONF + 1, POSE_CONF + 1 + len(PERF_KEYS))
+TOWERS = PERF_CONF.stop
+SCORE = TOWERS + len(SITES) * TOWER_DIM + SUPPLY_DIM + PEDESTAL_DIM
+LAST = OBS_DIM - MACRO_DIM - 2
+OPP = LAST - MACRO_DIM - 2
+
+
+def ready(cfg=None, perf=(1.0, 1.0)):
+    sim = Sim(cfg, seed=0, perf=perf)
+    for r in sim.robots:
+        r.action = None
+    return sim
 
 
 def test_mirror_matches_geometry():
@@ -47,38 +57,133 @@ def test_both_teams_see_a_mirrored_game_identically():
     assert any(o[LAST:LAST + MACRO_DIM].any() for o, _ in seen[RED])
 
 
-def test_robot_parameters_are_observed_from_own_view():
-    sim = Sim(seed=0, perf=(1.0, {"robot_speed": 1.2, "flip_time": 0.8}))
+def test_l2_blocks_l1_opponent_in_front():
+    sim = ready()
+    sim.step({})
+    hidden = encode(sim, RED)
+    assert hidden[POSE_CONF] == 0
+    assert not hidden[1 + ROBOT_DIM:1 + ROBOT_DIM + 7].any()
+
+    # 北侧通道在 L2 平台之外，双方仍在 L1 时这里可以看到对方。
+    for r in sim.robots:
+        r.x, r.y = r.x * 0.8, 2.2
+    sim.step({})
+    assert encode(sim, RED)[POSE_CONF] == 1
+    sim.step({RED: Command(move=(-1, 0))})
+    assert encode(sim, RED)[POSE_CONF] == 0
+    sim.step({})
+    assert encode(sim, RED)[POSE_CONF] == 0  # 停车时保持朝向
+
+
+def test_hidden_tower_keeps_last_visible_state_without_leaking_into_mask_or_score():
+    sim = ready(Config(observation_half_life=0.2))
+    red = sim.robots[RED]
+    red.x, red.y, red.items = -0.9, 2.55, [BLOCK, TOP]
+    site = slice(TOWERS + 4 * TOWER_DIM, TOWERS + 5 * TOWER_DIM)
+    sim.towers[4] = Tower([BLUE, RED])
+    sim.step({})
+    visible = encode(sim, RED)
+    assert visible[site].tolist() == [1, 0, 1, 1, 0, 0, 0, 1]
+    assert visible[SCORE + 1] == pytest.approx(10 / 500)
+    assert encode_mask(sim, RED)[PLACE_TOP + 4]
+
+    sim.step({RED: Command(move=(-1, 0))})
+    sim.towers[4].top = BLUE
+    sim.delivered[BLUE][BLOCK] = 8
+    sim.step({})
+    hidden = encode(sim, RED)
+    np.testing.assert_equal(hidden[site][:-1], visible[site][:-1])
+    assert 0 < hidden[site][-1] < visible[site][-1]
+    assert hidden[SCORE + 1] == visible[SCORE + 1]
+    assert hidden[SCORE + 2] < visible[SCORE + 2]
+    assert encode_mask(sim, RED)[PLACE_TOP + 4]
+    assert not encode_mask(sim, RED)[FLIP_TOP + 4]
+
+    sim.step({RED: Command(move=(1, 0))})
+    seen_again = encode(sim, RED)
+    assert seen_again[site][-2:].tolist() == [1, 1]
+    assert seen_again[SCORE + 1] == pytest.approx(50 / 500)
+    assert not encode_mask(sim, RED)[PLACE_TOP + 4]
+    assert not encode(ready(), RED)[site].any()
+
+
+def test_hidden_target_does_not_end_macro_at_a_distance():
+    sim = ready()
+    sim.towers[4] = Tower([BLUE, BLUE], BLUE)
+    sim.robots[RED].items = [TOP]
+    pilot = Pilot(RED)
+    pilot.set(sim, PLACE_TOP + 4)
+    cmd = pilot.command(sim)
+    assert not pilot.idle and cmd.move != (0, 0)
+
+
+def test_perf_uses_nominal_prior_until_movement_is_observed():
+    sim = ready(perf=(1.0, {"robot_speed": 1.2, "flip_time": 0.8}))
     c = sim.cfg
-    want = lambda f: [getattr(c, k) * f.get(k, 1.0) / SPEED_SCALE if k == "robot_speed"
-                      else getattr(c, k) / f.get(k, 1.0) / TIME_SCALE for k in PERF_KEYS]
-    own, opp = slice(8, 1 + ROBOT_DIM), slice(8 + ROBOT_DIM, 1 + 2 * ROBOT_DIM)
-    red, blue = encode(sim, RED), encode(sim, BLUE)
-    np.testing.assert_allclose(red[own], want({}), rtol=1e-6)
-    np.testing.assert_allclose(red[opp], want({"robot_speed": 1.2, "flip_time": 0.8}), rtol=1e-6)
-    np.testing.assert_allclose(blue[own], red[opp])
-    np.testing.assert_allclose(blue[opp], red[own])
+    opp = slice(8 + ROBOT_DIM, 1 + 2 * ROBOT_DIM)
+    for r in sim.robots:
+        r.x, r.y = r.x * 0.8, 2.2
+    sim.step({})
+    red = encode(sim, RED)
+    nominal = [getattr(c, key) / (SPEED_SCALE if key == "robot_speed" else TIME_SCALE)
+               for key in PERF_KEYS]
+    np.testing.assert_allclose(red[opp], nominal)
+    assert not red[PERF_CONF].any()
+    assert encode(sim, BLUE)[8] == pytest.approx(1.8 / SPEED_SCALE)
+    sim.step({BLUE: Command(move=(1, 0))})
+    red = encode(sim, RED)
+    assert red[opp.start] == pytest.approx(1.8 / SPEED_SCALE)
+    assert 0 < red[PERF_CONF.start] < 1
+    assert not red[PERF_CONF][1:].any()
 
 
-def test_opponent_intent_is_observed_and_mirrored():
-    m = Match(seed=0)
-    assert not encode(m.sim, RED)[OPP:].any()
-    m.run()
-    m.assign(BLUE, PLACE_BLOCK + 2)  # 蓝方去自己的 2 号专属处
-    m.assign(RED, FLIP_TOP + 9)
-    for _ in range(20):
-        m.sim.step({})
-    red, blue = encode(m.sim, RED), encode(m.sim, BLUE)
-    kind, site, age = red[OPP:OPP + N_KINDS], red[OPP + N_KINDS:OPP + MACRO_DIM], red[OPP + MACRO_DIM]
-    assert kind.argmax() == PLACE_BLOCK and kind.sum() == 1
-    assert site.argmax() == 2 and site.sum() == 1
-    assert age == pytest.approx(2.0 / 20)
-    # 蓝方视角下红方的目标 9 号镜像成 7 号
-    assert blue[OPP:OPP + N_KINDS].argmax() == PLACE_BLOCK + 2
-    assert blue[OPP + N_KINDS:OPP + MACRO_DIM].argmax() == 7
-    m.assign(BLUE, PLACE_STONE)
-    red = encode(m.sim, RED)
-    assert red[OPP:OPP + N_KINDS].argmax() == N_KINDS - 1 and not red[OPP + N_KINDS:OPP + MACRO_DIM].any()
+@pytest.mark.parametrize("observed_to_end", [True, False])
+def test_action_duration_requires_a_complete_sighting(observed_to_end):
+    sim = ready(perf=(1.0, {"place_base_time": 2.0}))
+    r, o = sim.robots
+    r.level, r.x, r.y = 2, -0.6, 0.65
+    o.level, o.x, o.y, o.items = 2, 0.65, 1.1, [BLOCK]
+    sim.step({})
+    sim.step({BLUE: Command(action=("place", 8))})
+    if not observed_to_end:
+        r.heading = (-1, 0)
+        sim.step({})
+        r.heading = (1, 0)
+    while o.action:
+        sim.step({})
+    idx = PERF_KEYS.index("place_base_time")
+    red = encode(sim, RED)
+    assert red[8 + ROBOT_DIM + idx] == pytest.approx((1 if observed_to_end else 2) / TIME_SCALE)
+    assert bool(red[PERF_CONF][idx]) == observed_to_end
+
+
+def test_intent_uses_visible_interaction_and_mirrors_target():
+    sim = ready()
+    r, o = sim.robots
+    r.level, r.x, r.y = 2, -0.6, 0.65
+    o.level, o.x, o.y = 2, 0.65, 1.1
+    o.items = [BLOCK]
+    sim.macro[BLUE] = (FLIP_TOP + 9, sim.t)
+    sim.step({})
+    assert not encode(sim, RED)[OPP:LAST].any()
+
+    sim.step({BLUE: Command(action=("place", 8))})
+    red = encode(sim, RED)
+    assert red[OPP + PLACE_BLOCK] == 1
+    assert red[OPP + N_KINDS + 8] == 1
+    assert 0 < red[LAST - 1] < 1
+
+    # 蓝方看到红方在真实 6 号建塔处放置，映射为策略坐标的 8 号。
+    r.x, r.y, r.items = -0.65, 1.1, [BLOCK]
+    sim.step({RED: Command(action=("place", 6))})
+    blue = encode(sim, BLUE)
+    assert blue[OPP + PLACE_BLOCK] == 1
+    assert blue[OPP + N_KINDS + 8] == 1
+    sim.step({RED: Command(move=(-1, 0))})  # 正在操作时不会移动或转向
+    assert encode(sim, RED)[LAST - 1] > 0
+    r.heading = (-1, 0)
+    sim.step({})
+    assert not encode(sim, RED)[OPP:LAST].any()
 
 
 def test_own_last_macro_and_result_are_observed():

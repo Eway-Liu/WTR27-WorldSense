@@ -1,4 +1,4 @@
-"""World State 的向量编码（完美真值）。
+"""World State 的部分观测向量编码。
 
 统一换算到"本方在西半场"的视角，红蓝双方共用同一个网络：蓝方的 x 取反，
 建塔处编号按东西镜像重排。
@@ -7,15 +7,21 @@ import numpy as np
 
 from .config import PERF_KEYS
 from .field import BLUE, SITES
-from .pilot import MACRO_TIMEOUT, N_MACROS, N_SITES, PLACE_BLOCK, mask
-from .sim import BLOCK, TOP
+from .pilot import MACRO_TIMEOUT, N_MACROS, N_SITES, PLACE_BLOCK, macro_of, mask
+from .sim import BLOCK, TOP, construction_scores
 
 MIRROR = (2, 3, 0, 1, 4, 5, 8, 9, 6, 7)  # 东西镜像后的建塔处编号
 N_KINDS = 8                              # 高层动作的类别数（三类放置/翻转不分建塔处）
 MACRO_DIM = N_KINDS + N_SITES            # 一个高层动作的编码：类别 one-hot + 目标建塔处 one-hot
 ROBOT_DIM = 7 + len(PERF_KEYS)
-OBS_DIM = 1 + 2 * ROBOT_DIM + N_SITES * 7 + 2 * 10 + 1 + (MACRO_DIM + 1) + (MACRO_DIM + 2)
-OBS_VERSION = 2  # 观测的含义或顺序变了就加一，旧模型会拒绝加载
+OPP_ROBOT_DIM = ROBOT_DIM + 1 + len(PERF_KEYS)  # 可见性 + 每项性能置信度
+TOWER_DIM = 8
+SUPPLY_DIM = 9
+PEDESTAL_DIM = 3
+SCORE_DIM = 3
+OBS_DIM = (1 + ROBOT_DIM + OPP_ROBOT_DIM + N_SITES * TOWER_DIM + SUPPLY_DIM
+           + PEDESTAL_DIM + SCORE_DIM + 2 * (MACRO_DIM + 2))
+OBS_VERSION = 3  # 观测的含义或顺序变了就加一，旧模型会拒绝加载
 
 SPEED_SCALE, TIME_SCALE = 2.0, 5.0  # 性能参数的归一化：速度 m/s、动作耗时 s
 
@@ -32,7 +38,7 @@ _REAL = tuple(tuple(to_real(t, m) for m in range(N_MACROS)) for t in (0, 1))
 
 
 def encode_mask(sim, team):
-    real = mask(sim, team)
+    real = mask(sim, team, sim.views[team])
     return np.array([real[i] for i in _REAL[team]], dtype=bool)
 
 
@@ -52,34 +58,75 @@ def _macro(team, m):
     return f
 
 
-def encode(sim, team):
-    c, t = sim.cfg, sim.t
+def _freshness(sim, seen_tick):
+    if seen_tick is None:
+        return 0.0
+    return 2 ** (-(sim.tick - seen_tick) * sim.cfg.dt / sim.cfg.observation_half_life)
+
+
+def _robot(team, x, y, level, items, stone, action_time):
     sgn = -1.0 if team == BLUE else 1.0
+    return [sgn * x / 3, y / 3, level == 2, items.count(BLOCK) / 2, TOP in items, stone,
+            action_time / TIME_SCALE]
+
+
+def _perf(values):
+    return [value / (SPEED_SCALE if key == "robot_speed" else TIME_SCALE)
+            for key, value in zip(PERF_KEYS, values)]
+
+
+def _estimated_scores(sim, team, view, tower_confidence, pedestal_confidence):
+    c, opp = sim.cfg, 1 - team
+    scores = construction_scores(c, view.towers, view.pedestal)
+    scores[team] += c.carry_points * sum(sim.delivered[team].values())
+    transport = c.carry_points * sum(view.delivered)
+    scores[opp] += transport
+    known = transport + c.stone_points * pedestal_confidence
+    available = c.carry_points * (c.blocks_per_team + c.tops_per_team) + c.stone_points
+    for site, confidence in zip(SITES, tower_confidence):
+        if site.owner != team:
+            level = site.level - 1
+            maximum = c.base_points[level] + c.middle_points[level] + c.top_points[level]
+            known += maximum * confidence
+            available += maximum
+    return [(scores[team] - scores[opp]) / 500, scores[opp] / 500, known / available if available else 0.0]
+
+
+def encode(sim, team):
+    c, t, r, view = sim.cfg, sim.t, sim.robots[team], sim.views[team]
     f = [(c.match_time - t) / c.match_time]
-    for r in (sim.robots[team], sim.robots[1 - team]):
-        f += [sgn * r.x / 3, r.y / 3, r.level == 2, r.items.count(BLOCK) / 2,
-              TOP in r.items, r.stone, r.left / 5 if r.action else 0.0]
-        f += [sim.param(r.team, k) / (SPEED_SCALE if k == "robot_speed" else TIME_SCALE)
-              for k in PERF_KEYS]
+    f += _robot(team, r.x, r.y, r.level, r.items, r.stone, r.left if r.action else 0.0)
+    f += _perf(sim.param(team, k) for k in PERF_KEYS)
+    age = view.action_age(sim)
+    visible = view.opponent is not None
+    f += _robot(team, *view.opponent, age) if visible else [0.0] * 7
+    f += _perf(view.perf[k] for k in PERF_KEYS) + [visible]
+    f += [view.samples[k] / (view.samples[k] + 2) for k in PERF_KEYS]
+
+    tower_confidence = [_freshness(sim, tower.seen_tick) for tower in view.towers]
     for i in range(N_SITES):
-        tw = sim.towers[MIRROR[i] if team == BLUE else i]
-        b = tw.blocks + [None, None]
+        site_id = MIRROR[i] if team == BLUE else i
+        tw = view.towers[site_id]
+        b = tw.blocks + (None, None)
         f += [len(tw.blocks) / 2, b[0] == team, b[0] == 1 - team, b[1] == team,
-              b[1] == 1 - team, tw.top == team, tw.top == 1 - team]
-    for k in (team, 1 - team):
-        d, eta = sim.delivered[k], sim.stone_eta[k]
-        f += [sim.transfer[k][BLOCK] / 6, sim.transfer[k][TOP] / 6,
-              min(sim.next_delivery[k] - t, 30.0) / 30,
-              (c.blocks_per_team - d[BLOCK]) / c.blocks_per_team,
-              (c.tops_per_team - d[TOP]) / c.tops_per_team,
-              sim.unlocked[k], sim.stone_ready[k], eta is not None,
-              (eta - t) / c.stone_fetch_time if eta is not None else 0.0,
-              sim.pedestal == k]
-    s = sim.scores()
-    f.append((s[team] - s[1 - team]) / 500)
-    # 对手意图：正在执行的高层动作、目标建塔处、已执行的时间
-    opp = sim.macro[1 - team]
-    f += _macro(team, opp and opp[0]) + [(t - opp[1]) / MACRO_TIMEOUT if opp else 0.0]
+              b[1] == 1 - team, tw.top == team, tw.top == 1 - team, tower_confidence[site_id]]
+
+    d, eta = sim.delivered[team], sim.stone_eta[team]
+    f += [sim.transfer[team][BLOCK] / 6, sim.transfer[team][TOP] / 6,
+          min(sim.next_delivery[team] - t, 30.0) / 30,
+          (c.blocks_per_team - d[BLOCK]) / c.blocks_per_team,
+          (c.tops_per_team - d[TOP]) / c.tops_per_team,
+          sim.unlocked[team], sim.stone_ready[team], eta is not None,
+          (eta - t) / c.stone_fetch_time if eta is not None else 0.0]
+    pedestal_confidence = _freshness(sim, view.pedestal_tick)
+    f += [view.pedestal == team, view.pedestal == 1 - team, pedestal_confidence]
+    f += _estimated_scores(sim, team, view, tower_confidence, pedestal_confidence)
+    # 可见的取放/翻转作为意图线索。动作年龄从第一次看见起算。
+    intent = macro_of(view.action) if view.action is not None else None
+    if intent is None:
+        f += [0.0] * (MACRO_DIM + 2)
+    else:
+        f += _macro(team, intent) + [age / MACRO_TIMEOUT, 0.75]
     # 自己上一个高层动作、是否成功、距上次决策的时间
     last = sim.last_macro[team]
     f += _macro(team, last and last[0]) + [bool(last and last[1]),

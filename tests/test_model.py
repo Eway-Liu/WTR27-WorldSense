@@ -62,7 +62,7 @@ def test_checkpoint_records_architecture(tmp_path):
     torch.save({"model": net.state_dict()}, path)  # 旧版检查点
     with pytest.raises(ValueError, match="不兼容"):
         load_policy(path)
-    torch.save({"model": net.state_dict(), "arch": {**net.arch(), "obs_version": 1}}, path)
+    torch.save({"model": net.state_dict(), "arch": {**net.arch(), "obs_version": 2, "obs_dim": 163}}, path)
     with pytest.raises(ValueError, match="不兼容"):
         load_policy(path)
 
