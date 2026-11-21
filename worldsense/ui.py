@@ -4,7 +4,10 @@
 空格 上下 L2，P 暂停，回车 重新开始，Esc 退出。
 """
 import math
+import os
 import random
+import sys
+from pathlib import Path
 
 import pygame
 
@@ -27,6 +30,21 @@ BG, INK, DIM = (28, 30, 36), (235, 235, 235), (150, 150, 155)
 GOLD = (218, 165, 32)
 FONTS = ("pingfangsc", "hiraginosansgb", "stheitimedium", "microsoftyahei", "simhei",
          "notosanscjksc", "wenquanyimicrohei", "arialunicodems")
+
+
+def _font_path():
+    if sys.platform == "win32":
+        # Pygame 2.6.1 会把字体注册表里的非字符串值误当成文件名。
+        fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+        for name in ("msyh.ttc", "simhei.ttf", "simsun.ttc"):
+            path = fonts / name
+            if path.is_file():
+                return str(path)
+        try:
+            return pygame.font.match_font(FONTS)
+        except TypeError:
+            return None
+    return pygame.font.match_font(FONTS)
 
 
 def w2s(x, y):
@@ -106,7 +124,7 @@ class Game:
         pygame.init()
         pygame.display.set_caption("WTR27-WorldSense demo")
         self.screen = pygame.display.set_mode((W, H))
-        path = next((p for p in map(pygame.font.match_font, FONTS) if p), None)
+        path = _font_path()
         self.fonts = {n: pygame.font.Font(path, n) for n in (14, 17, 22, 40)}
         self.field = self._field()
         self.held = set()
