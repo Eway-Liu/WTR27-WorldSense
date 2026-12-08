@@ -119,7 +119,7 @@ class WorldState:
         supply = Supply(0.0, 0.0, None, float(cfg.blocks_per_team), float(cfg.tops_per_team),
                         float(cfg.tr_first_delivery), 0.0, None, 0.0)
         opp = OpponentState(False, None, None, None, None, 0.0, 0.0, None,
-                            Holding(np.zeros(3), 0.0, 0.0), dict(nominal),
+                            Holding.known(0, False, False), dict(nominal),
                             dict.fromkeys(PERF_KEYS, 0.0),
                             np.full(N_INTENTS, 1.0 / N_INTENTS), np.full(N_INTENTS, np.nan))
         towers = tuple(TowerBelief(np.eye(N_TOWER_STATES)[0].copy(), None) for _ in SITES)

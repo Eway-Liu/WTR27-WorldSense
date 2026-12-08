@@ -17,6 +17,7 @@ def test_initial_world_state():
     assert ws.towers[0].p_open() == 1 and ws.towers[0].p_ready_for_top() == 0
     assert ws.opponent.last_seen is None and abs(ws.opponent.intent.sum() - 1) < 1e-9
     assert ws.pedestal.tolist() == [1, 0, 0]
+    assert ws.opponent.holding.blocks.tolist() == [1, 0, 0] and ws.opponent.holding.top == 0
 
 def test_holding_known():
     h = Holding.known(1, True, False)
