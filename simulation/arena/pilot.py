@@ -3,18 +3,23 @@
 策略只输出"做什么、去哪里"；Pilot 负责导航到操作位并触发仿真里的原子动作，
 相当于真实机器人上的运动控制系统。
 """
+import dataclasses
 import heapq
 import math
 import random
+import types
 
 from common.field import PEDESTAL, SITES, TRANSFER, legal, team_side
 from common.rules import BLOCK, TOP
-from strategy.actions import (DISCARD_BLOCK, FLIP_TOP, MACRO_TIMEOUT, N_MACROS, N_SITES, PICK_BLOCK, PICK_STONE, PICK_TOP,  # noqa: F401
+from common.worldstate import MacroStatus
+from strategy.actions import (GAZE_AUTO, DISCARD_BLOCK, FLIP_TOP, MACRO_TIMEOUT, N_MACROS, N_SITES, PICK_BLOCK, PICK_STONE, PICK_TOP,  # noqa: F401
                               PLACE_BLOCK, PLACE_STONE, PLACE_TOP, RETURN_BLOCK, RETURN_TOP, WAIT, macro_name)
 
+from .gimbal import aim
 from .sim import Command
 
 WAIT_TIME = 1.0
+OPPONENT_MEMORY = 3.0  # 对手最近一次被看到在这么多秒内，仍按其位置避让
 
 
 def primitive(m):
@@ -176,19 +181,56 @@ def path(team, level, a, b, rad, obs=None):
 
 
 class Pilot:
-    """把一个高层动作执行到底。每个 tick 调 command() 取得给仿真的 Command。"""
+    """把一个高层动作执行到底。每个 tick 调 command() 取得给仿真的 Command。
+
+    只依据 WorldState 决策：不读真值判断目标是否可行、也不读真值定位对手；
+    动作成败由仿真在执行时判定。
+    """
 
     def __init__(self, team, seed=None):
         self.team = team
         self.rng = random.Random(seed)
         self.macro = None
+        self.gaze = GAZE_AUTO
         self.result = None  # 上一个高层动作是否成功
+        self._last = None   # 上一个高层动作的 MacroStatus
+        self.route = None
+        self.t0 = 0.0
 
     @property
     def idle(self):
         return self.macro is None
 
-    def set(self, sim, m):
+    @property
+    def status(self):
+        cur = None if self.macro is None else MacroStatus(self.macro, self.gaze, "running", self.t0, None)
+        return types.SimpleNamespace(current=cur, last=self._last)
+
+    @property
+    def action(self):
+        return None if self.macro is None else primitive(self.macro)
+
+    def target(self):
+        """当前动作作用的坐标（建塔处 / 传递区 / 基座），没有则 None。"""
+        a = self.action
+        if a is None:
+            return None
+        if a[0] in ("place", "top", "flip"):
+            return SITES[a[1]].x, SITES[a[1]].y
+        if a[0] in ("pick", "pick_stone", "return"):
+            return TRANSFER[self.team]
+        if a[0] == "stone":
+            return PEDESTAL
+        return None
+
+    def set(self, sim, decision):
+        """同一高层动作只更新注视目标返回 False；否则切换（旧动作记为中断）并返回 True。"""
+        self.gaze = decision.gaze
+        m = decision.macro
+        if self.macro == m:
+            return False
+        if self.macro is not None:
+            self._end(sim, False, "aborted")
         self.macro, self.t0 = m, sim.t
         sim.macro[self.team] = (m, sim.t)
         self.fired = False
@@ -197,22 +239,37 @@ class Pilot:
         self.blocked = 0
         self.dodge = 0
         self.last = None
+        return True
 
-    def _end(self, sim, ok):
+    def abort(self, sim):
+        if self.macro is not None:
+            self._end(sim, False, "aborted")
+
+    def _end(self, sim, ok, status=None):
         sim.macro[self.team] = None
         sim.last_macro[self.team] = (self.macro, ok, self.t0)
+        self._last = MacroStatus(self.macro, self.gaze, status or ("ok" if ok else "failed"), self.t0, sim.t)
         self.macro, self.result = None, ok
 
-    def _plan(self, sim, a, shuffle=False, avoid=False):
+    def _opponent(self, ws):
+        """按 WorldState 取需要避让的对手位置 (x, y, level)，没有则 None。"""
+        o = ws.opponent
+        if o.x is None or o.y is None:
+            return None
+        if not (o.visible or (o.last_seen is not None and ws.t - o.last_seen <= OPPONENT_MEMORY)):
+            return None
+        return o.x, o.y, o.level
+
+    def _plan(self, sim, ws, a, shuffle=False, avoid=False):
         """选操作位并规划路线：[(kind, level, x, y)]，kind 为 'go' 或 'climb'。"""
         r, c = sim.robots[self.team], sim.cfg
-        opponent = sim.views[self.team].opponent
+        opponent = self._opponent(ws)
         best = None
         cands = stands(sim, self.team, a)
         free = cands
         if opponent is not None:
-            ox, oy, olv = opponent[:3]
-            free = [s for s in cands if olv != s[0]
+            ox, oy, olv = opponent
+            free = [s for s in cands if (olv is not None and olv != s[0])
                     or math.hypot(ox - s[1], oy - s[2]) >= 2 * c.robot_radius + 50]
         for lv, x, y in free or cands:  # 操作位全被对手占着时也先靠过去
             if lv == r.level:
@@ -235,7 +292,7 @@ class Pilot:
             return None
         _, lv, x, y, link = best
         rad, pos = c.robot_radius, (r.x, r.y)
-        obs = lambda level: opponent[:2] if avoid and opponent and opponent[2] == level else None
+        obs = lambda level: opponent[:2] if avoid and opponent and opponent[2] in (None, level) else None
         route = []
         if link:
             src, dst = link
@@ -246,7 +303,13 @@ class Pilot:
         route += [("go", lv, *p) for p in path(self.team, lv, pos, (x, y), rad, obs(lv))]
         return route
 
-    def command(self, sim):
+    def command(self, sim, ws):
+        """本 tick 给仿真的指令：移动 / 原子动作 + 云台瞄准。"""
+        cmd = self._drive(sim, ws)
+        gimbal, gimbal_self = aim(sim, self.team, ws, self.gaze, self)
+        return dataclasses.replace(cmd, gimbal=gimbal, gimbal_self=gimbal_self)
+
+    def _drive(self, sim, ws):
         r = sim.robots[self.team]
         if self.macro is None or r.action is not None:
             return Command()
@@ -262,20 +325,11 @@ class Pilot:
                 self._end(sim, done[-1])
                 return Command()
             self.fired = False  # 同一 tick 被对手抢先，动作没能开始
-        # 远处不可见的目标仍值得走近确认；到达操作距离后可就地检查。
-        view = sim.views[self.team]
-        check_target = True
-        if a[0] in ("place", "top", "flip"):
-            site = SITES[a[1]]
-            at_level = r.level == site.level or (a[0] == "place" and site.level == 2)
-            check_target = (view.towers[site.id].seen_tick == sim.tick
-                            or (at_level and sim._near(r, (site.x, site.y))))
-        elif a[0] == "stone":
-            check_target = view.pedestal_tick == sim.tick or (r.level == 2 and sim._near(r, PEDESTAL))
-        if not valid(sim, self.team, m, check_target=check_target) or sim.t - self.t0 > MACRO_TIMEOUT:
+        if sim.t - self.t0 > MACRO_TIMEOUT:
             self._end(sim, False)
             return Command()
-        if sim.can(self.team, a):
+        # 到位就尝试，成败由仿真在执行时判定
+        if sim.positioned(self.team, a):
             self.fired, self.n_events = True, len(sim.events)
             return Command(action=a)
 
@@ -287,13 +341,13 @@ class Pilot:
             self.stuck = 0
             self.blocked += 1
             if self.blocked % 3:
-                self.route = self._plan(sim, a, avoid=True)
+                self.route = self._plan(sim, ws, a, avoid=True)
             else:
-                self.route = self._plan(sim, a, shuffle=True, avoid=True)
+                self.route = self._plan(sim, ws, a, shuffle=True, avoid=True)
                 self.dodge = self.rng.randint(3, 8)
                 self.dodge_dir = self.rng.choice((-1, 1))
         if self.route is None:
-            self.route = self._plan(sim, a)
+            self.route = self._plan(sim, ws, a)
         if not self.route:
             self.route = None
             return Command()

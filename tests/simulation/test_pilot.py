@@ -1,0 +1,157 @@
+import math
+
+from common.config import Config
+from common.field import PEDESTAL, RED, SITES, START, TRANSFER
+from common.worldstate import WorldState
+from sense.rig import CameraRig
+from simulation.arena.gimbal import aim
+from simulation.arena.pilot import MACRO_TIMEOUT, PLACE_BLOCK, Pilot
+from simulation.arena.sim import BLOCK, Sim, Tower
+from strategy.actions import (GAZE_AUTO, GAZE_OPP_TRANSFER, GAZE_OPPONENT, GAZE_OWN_TRANSFER, GAZE_PEDESTAL,
+                              GAZE_SCAN, GAZE_SELF, GAZE_SITE, WAIT, Decision)
+
+START_POSE = (*START[RED], math.pi / 2)
+
+
+def make(rig=None):
+    sim = Sim(seed=0, rig=rig)
+    sim.next_delivery = [math.inf, math.inf]
+    for r in sim.robots:
+        r.action = None
+    ws = WorldState.initial(RED, Config(), *START_POSE)
+    return sim, ws, Pilot(RED, seed=0)
+
+
+def tick(sim, pilot, ws):
+    sim.step({RED: pilot.command(sim, ws)})
+
+
+def bearing(sim, p):
+    r = sim.robots[RED]
+    return math.atan2(p[1] - r.y, p[0] - r.x)
+
+
+def wrap(a):
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def test_same_macro_keeps_route_and_clock():
+    sim, ws, pilot = make()
+    sim.robots[RED].items = [BLOCK]
+    assert pilot.set(sim, Decision(PLACE_BLOCK + 4)) is True
+    for _ in range(5):
+        tick(sim, pilot, ws)
+    route, t0 = pilot.route, pilot.t0
+    assert route
+    assert pilot.set(sim, Decision(PLACE_BLOCK + 4, GAZE_SITE + 4)) is False
+    assert pilot.route is route and pilot.t0 == t0
+    assert pilot.status.current.gaze == GAZE_SITE + 4
+    assert pilot.set(sim, Decision(WAIT)) is True
+    assert pilot.status.last.status == "aborted"
+
+
+def test_finished_macro_restarts_fresh():
+    sim, ws, pilot = make()
+    pilot.set(sim, Decision(WAIT))
+    while not pilot.idle:
+        tick(sim, pilot, ws)
+    assert pilot.status.current is None and pilot.status.last.status == "ok"
+    assert pilot.set(sim, Decision(WAIT)) is True
+
+
+def test_abort_marks_aborted():
+    sim, ws, pilot = make()
+    pilot.set(sim, Decision(WAIT))
+    pilot.abort(sim)
+    assert pilot.idle and pilot.status.current is None
+    assert pilot.status.last.status == "aborted" and pilot.status.last.ended == sim.t
+
+
+def test_pilot_does_not_read_truth_to_end_macro():
+    sim, ws, pilot = make()
+    sim.robots[RED].items = [BLOCK]
+    sim.towers[4] = Tower(blocks=[0, 1], top=1)  # 真值已满，ws 认为可放
+    pilot.set(sim, Decision(PLACE_BLOCK + 4))
+    for _ in range(int(MACRO_TIMEOUT / sim.cfg.dt) + 5):
+        tick(sim, pilot, ws)
+        if pilot.idle:
+            break
+    assert pilot.idle and pilot.result is False
+    assert sim.events and sim.events[-1][2] == ("place", 4) and sim.events[-1][3] is False
+    # 真的走到了塔边才尝试，而不是在原地提前结束
+    assert sim._near(sim.robots[RED], (SITES[4].x, SITES[4].y))
+    assert pilot.status.last.status == "failed"
+
+
+def test_opponent_avoidance_uses_ws_only():
+    sim, ws, pilot = make()
+    ws.opponent.visible, ws.opponent.x, ws.opponent.y, ws.opponent.level = True, 0.0, 0.0, 1
+    assert pilot._opponent(ws) == (0.0, 0.0, 1)
+    ws.opponent.visible, ws.opponent.last_seen, ws.t = False, 1.0, 5.0
+    assert pilot._opponent(ws) is None
+    ws.t = 3.5
+    assert pilot._opponent(ws) == (0.0, 0.0, 1)
+
+
+def test_gaze_site_points_camera_at_site():
+    sim, ws, pilot = make()
+    got, selfv = aim(sim, RED, ws, GAZE_SITE + 4, pilot)
+    assert selfv is False
+    assert math.isclose(got, bearing(sim, (SITES[4].x, SITES[4].y)))
+
+
+def test_gaze_fixed_targets():
+    sim, ws, pilot = make()
+    assert math.isclose(aim(sim, RED, ws, GAZE_PEDESTAL, pilot)[0], bearing(sim, PEDESTAL))
+    assert math.isclose(aim(sim, RED, ws, GAZE_OWN_TRANSFER, pilot)[0], bearing(sim, TRANSFER[RED]))
+    assert math.isclose(aim(sim, RED, ws, GAZE_OPP_TRANSFER, pilot)[0], bearing(sim, TRANSFER[1 - RED]))
+
+
+def test_gaze_opponent_unknown_keeps_heading():
+    sim, ws, pilot = make()
+    assert aim(sim, RED, ws, GAZE_OPPONENT, pilot) == (None, False)
+
+
+def test_gaze_opponent_known_points_at_estimate():
+    sim, ws, pilot = make()
+    ws.opponent.x, ws.opponent.y, ws.opponent.last_seen = 500.0, -300.0, 1.0
+    assert math.isclose(aim(sim, RED, ws, GAZE_OPPONENT, pilot)[0], bearing(sim, (500.0, -300.0)))
+
+
+def test_gaze_self_requests_self_view():
+    sim, ws, pilot = make()
+    assert aim(sim, RED, ws, GAZE_SELF, pilot) == (None, True)
+
+
+def test_gaze_auto_follows_route_then_target():
+    sim, ws, pilot = make()
+    assert aim(sim, RED, ws, GAZE_AUTO, pilot) == (None, False)
+    sim.robots[RED].items = [BLOCK]
+    pilot.set(sim, Decision(PLACE_BLOCK + 4))
+    tick(sim, pilot, ws)
+    _, _, x, y = pilot.route[0]
+    assert math.isclose(aim(sim, RED, ws, GAZE_AUTO, pilot)[0], bearing(sim, (x, y)))
+    # 站在操作位上、路线走完后朝动作目标
+    r = sim.robots[RED]
+    r.x, r.y = SITES[4].x - 300.0, SITES[4].y
+    pilot.route = None
+    assert math.isclose(aim(sim, RED, ws, GAZE_AUTO, pilot)[0], bearing(sim, (SITES[4].x, SITES[4].y)))
+
+
+def test_scan_sweeps_within_limits():
+    for rig in (CameraRig(), CameraRig(pan_limit=math.radians(100), pan_speed=math.radians(120))):
+        sim, ws, pilot = make(rig)
+        heading = math.atan2(sim.robots[RED].heading[1], sim.robots[RED].heading[0])
+        rel = []
+        for _ in range(40):
+            rel.append(wrap(aim(sim, RED, ws, GAZE_SCAN, pilot)[0] - heading))
+            sim.step({})
+        assert all(abs(a) <= rig.pan_limit + 1e-9 for a in rel)
+        assert max(rel) >= math.pi / 2 and min(rel) <= -math.pi / 2
+
+
+def test_command_carries_gimbal():
+    sim, ws, pilot = make()
+    pilot.set(sim, Decision(WAIT, GAZE_SELF))
+    cmd = pilot.command(sim, ws)
+    assert cmd.gimbal is None and cmd.gimbal_self is True
