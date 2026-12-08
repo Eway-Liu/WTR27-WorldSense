@@ -321,6 +321,8 @@ class Sim:
         # 转角在本队视角（蓝方取反）下归一化，±π 接缝两队互为镜像：否则正后方的目标双方都转到 −π
         self_pan = side * rig.self_view_pan
         if cmd.gimbal_self:
+            if abs(abs(rig.self_view_pan) - math.pi) < 1e-9 and r.gimbal != 0:
+                self_pan = math.copysign(math.pi, r.gimbal)   # ±π 是同一朝向，取离当前云台近的一侧；恰在正前方时按队伍侧
             target = self_pan
         elif cmd.gimbal is not None:
             body = math.atan2(r.heading[1], r.heading[0])

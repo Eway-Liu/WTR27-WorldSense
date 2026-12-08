@@ -1,9 +1,11 @@
 """包依赖边界：common 只依赖标准库与 numpy；sense 只依赖 common；strategy 只依赖 common（与 torch）。"""
 import ast
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ALLOWED = {"common": {"common"}, "sense": {"common", "sense"}, "strategy": {"common", "strategy"}}
+THIRD_PARTY = {"common": {"numpy"}, "sense": {"numpy"}, "strategy": {"numpy", "torch"}}   # 允许的第三方库
 PROJECT = {"common", "sense", "strategy", "simulation"}
 
 
@@ -25,6 +27,8 @@ def test_package_boundaries():
             for top in imported_top_levels(path, pkg):
                 if top in PROJECT:
                     assert top in allowed, f"{path} imports {top}"
+                else:
+                    assert top in sys.stdlib_module_names or top in THIRD_PARTY[pkg], f"{path} imports {top}"
 
 
 def test_relative_import_counts_as_own_package(tmp_path):

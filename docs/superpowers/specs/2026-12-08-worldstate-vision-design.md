@@ -335,6 +335,17 @@ tests/common、tests/sense、tests/strategy、tests/simulation
 | 5 | 各检测器的训练数据生成与模型训练；学习型意图模型 | 每个检测器有离线准确率报告；学习型意图模型的 top-1 准确率高于规则基线 |
 | 6 | 校准：用图像前端在随机场景上统计误差，拟合代理噪声参数 | 代理前端与图像前端的各项误差统计接近；用两种前端评估同一模型，胜率差距在可接受范围内 |
 
+### 阶段 1 遗留，并入阶段 2
+
+- 车头航向独立于行进方向并有自己的转向速度：设计 10.5 原归阶段 1，因 ±π 云台使航向与可见性、动作判定无关而推迟。
+- 主动切换目前记为 "aborted"：新增 "switched" 状态，STATUSES 与 obs 随之变化。
+- `WorldModel._copy_state` 手写逐字段拷贝：补一个通用的"状态之间不共享可变对象"测试。
+- 旧 Perception 的特征尚未迁移：对手性能估计、意图线索、已目击送达数的下界；阶段 1 用标称性能与均匀意图。
+- `return_time` 未按 perf 缩放。
+- 缺失的测试：discard/return 对手持与补给的影响、MoverObs 给出的对手手持、周期决策下的 MACRO_TIMEOUT、`_PEDESTAL` 镜像。
+- 代理前端忽略相机安装的 mount_forward/left、pitch 与 fov_v：并入阶段 3 的查找表。
+- 解锁由单帧 argmax 锁存，`_argmax_towers` 计算两次，每 tick 重建 state()：阶段 3 之前压缩每 tick 开销，并在 README 基准中把决策周期开销与前端开销分开。
+
 ## 13. 交给 builder 决定
 
 - 各数据结构的字段名、numpy 或 dataclass、协方差的具体形状。

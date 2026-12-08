@@ -1,12 +1,12 @@
 import math
 
 from common.config import Config
-from common.field import PEDESTAL, RED, SITES, START, TRANSFER
+from common.field import BLUE, PEDESTAL, RED, SITES, START, TRANSFER, team_side
 from common.worldstate import WorldState
 from sense.rig import CameraRig
 from simulation.arena.gimbal import aim
 from simulation.arena.pilot import MACRO_TIMEOUT, PLACE_BLOCK, Pilot
-from simulation.arena.sim import BLOCK, Sim, Tower
+from simulation.arena.sim import BLOCK, Command, Sim, Tower
 from strategy.actions import (GAZE_AUTO, GAZE_OPP_TRANSFER, GAZE_OPPONENT, GAZE_OWN_TRANSFER, GAZE_PEDESTAL,
                               GAZE_SCAN, GAZE_SELF, GAZE_SITE, WAIT, Decision)
 
@@ -180,3 +180,34 @@ def test_command_carries_gimbal():
     pilot.set(sim, Decision(WAIT, GAZE_SELF))
     cmd = pilot.command(sim, ws)
     assert cmd.gimbal is None and cmd.gimbal_self is True
+
+
+def test_scan_reaches_pi_monotonically_without_reversal():
+    for team in (RED, BLUE):
+        sim, ws, pilot = make(CameraRig())
+        heading = math.atan2(sim.robots[team].heading[1], sim.robots[team].heading[0])
+        side = team_side(team)
+        rel = []
+        for _ in range(11):
+            rel.append(side * wrap(aim(sim, team, ws, GAZE_SCAN, pilot)[0] - heading))
+            sim.step({})
+        peak = rel.index(max(rel))
+        assert rel[peak] > math.pi - math.pi * sim.cfg.dt - 1e-3 and peak >= 9
+        assert all(b >= a - 1e-9 for a, b in zip(rel[:peak + 1], rel[1:peak + 1]))
+
+
+def test_gaze_self_takes_nearer_side_and_mirrors():
+    for team in (RED, BLUE):
+        sim, ws, pilot = make(CameraRig())
+        side = team_side(team)
+        sim.robots[team].gimbal = -0.9 * math.pi * side
+        cmd = Command(gimbal_self=True)
+        sim.robots[team].gimbal_self = False
+        sim._gimbal(sim.robots[team], cmd)
+        assert abs(sim.robots[team].gimbal - (-0.9 * math.pi * side - side * math.pi * sim.cfg.dt)) < 1e-9
+        for _ in range(3):
+            sim._gimbal(sim.robots[team], cmd)
+        assert sim.robots[team].gimbal_self
+        sim.robots[team].gimbal = 0.0   # 正前方恰好平局：按队伍侧
+        sim._gimbal(sim.robots[team], cmd)
+        assert sim.robots[team].gimbal * side > 0

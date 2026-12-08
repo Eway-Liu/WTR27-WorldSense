@@ -108,3 +108,17 @@ def test_opponent_exclusive_site_blocks_flip():
     ws = ws_with(holding=Holding.known(0, False, False))
     set_tower(ws, opp_site, tower_state_index((RED, RED), BLUE))
     assert feasibility(ws, FLIP_TOP + opp_site, CFG) == 0
+
+
+def test_running_macro_keeps_hysteresis_band_in_mask():
+    from common.worldstate import MacroStatus
+    ws = ws_with(holding=Holding(np.array([0.93, 0.07, 0.0]), 0.0, 0.0))
+    a, b = PLACE_BLOCK + 4, PLACE_BLOCK + 5
+    assert not mask(ws, CFG)[a] and not mask(ws, CFG)[b]
+    ws.me.current = MacroStatus(a, 0, "running", 0.0, None)
+    assert mask(ws, CFG)[a] and not mask(ws, CFG)[b]
+    ws.me.current = MacroStatus(a, 0, "ok", 0.0, 1.0)
+    assert not mask(ws, CFG)[a]
+    ws.me.holding = Holding(np.array([0.96, 0.04, 0.0]), 0.0, 0.0)
+    ws.me.current = MacroStatus(a, 0, "running", 0.0, None)
+    assert not mask(ws, CFG)[a]

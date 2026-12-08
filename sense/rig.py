@@ -15,7 +15,7 @@ class CameraRig:
     aspect: float = 16 / 9
     resolution: tuple = (640, 360)
     rate: float = 10.0
-    self_view_pan: float = math.pi  # 看自己手持物时的云台转角（朝后）
+    self_view_pan: float = math.pi  # 看自己手持物时的云台转角（朝后）；必须为 π，仿真据此在 ±π 中取近的一侧
 
     @property
     def fov_h(self):

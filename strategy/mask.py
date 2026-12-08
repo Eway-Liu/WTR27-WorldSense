@@ -2,8 +2,8 @@
 import numpy as np
 
 from common.field import SITES
-from .actions import (DISCARD_BLOCK, FLIP_TOP, N_MACROS, N_SITES, PICK_BLOCK, PICK_STONE, PICK_TOP,
-                      PLACE_BLOCK, PLACE_STONE, PLACE_TOP, RETURN_BLOCK, RETURN_TOP, WAIT)
+from .actions import (DISCARD_BLOCK, N_MACROS, N_SITES, PICK_BLOCK, PICK_STONE, PICK_TOP,
+                      PLACE_BLOCK, PLACE_STONE, RETURN_BLOCK, RETURN_TOP, WAIT)
 
 THETA_SELECT = 0.1   # 可行概率不低于此值才允许选择
 THETA_ABORT = 0.05   # 可行概率低于此值视为前提失效，中止当前动作
@@ -49,7 +49,12 @@ def feasibility(ws, m, cfg):
 
 
 def mask(ws, cfg):
-    return np.array([feasibility(ws, m, cfg) >= THETA_SELECT for m in range(N_MACROS)])
+    """可选动作；正在运行的动作只要可行概率不低于中止阈值就保持可选（两阈值滞回，设计 5.3）。"""
+    out = np.array([feasibility(ws, m, cfg) >= THETA_SELECT for m in range(N_MACROS)])
+    cur = ws.me.current
+    if cur is not None and cur.status == "running":
+        out[cur.macro] = feasibility(ws, cur.macro, cfg) >= THETA_ABORT
+    return out
 
 
 def premise_failed(ws, m, cfg):

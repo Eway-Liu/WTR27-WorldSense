@@ -272,3 +272,22 @@ def test_returned_state_is_independent_of_model():
     assert again.opponent.holding.blocks[1] == 1 and (again.opponent.pos_cov == np.eye(2)).all()
     assert again.opponent.intent.sum() > 0 and again.opponent.perf_conf["robot_speed"] == 0.0
     assert again.supply.blocks == 0.0 and again.pedestal[0] == 1
+
+
+def test_record_whose_effect_shows_after_frame_still_reduces_stock():
+    """t_end 约定为效果首次出现在帧里的时刻：帧 T 之后到来 t_end = T + dt 的记录要扣库存；
+    t_end <= T 的记录说明该帧已反映其效果，不再重复扣。"""
+    dt = CFG.dt
+    blocks = np.zeros(CFG.transfer_capacity + 1)
+    blocks[2] = 1.0
+    tops = np.zeros_like(blocks)
+    tops[0] = 1.0
+    wm = make()
+    wm.update(frame(t=9.0, transfers=[TransferObs(RED, blocks, tops, 0.0)]))
+    assert wm.state().supply.blocks == 2
+    wm.update_self(info(t=9.0 + dt, finished=[ActionRecord(("pick", BLOCK), 7.5, 9.0 + dt, True)]))
+    assert wm.state().supply.blocks == 1
+    wm = make()
+    wm.update(frame(t=9.0, transfers=[TransferObs(RED, blocks, tops, 0.0)]))
+    wm.update_self(info(t=9.0, finished=[ActionRecord(("pick", BLOCK), 7.5, 9.0, True)]))
+    assert wm.state().supply.blocks == 2

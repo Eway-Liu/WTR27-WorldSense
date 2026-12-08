@@ -1,6 +1,6 @@
 import math
 
-from common.field import BLUE, PEDESTAL, RED, SITES
+from common.field import BLUE, PEDESTAL, RED, SITES, TRANSFER
 from sense.rig import CameraRig
 from simulation.arena.sim import BLOCK, TOP, Sim, Tower
 from simulation.frontends.self_info import SelfInfoSource
@@ -130,3 +130,34 @@ def test_odometry_in_body_frame():
     sim.tick += 1
     o = src.make(sim, RED, None, None, 0).odometry
     assert abs(o.dx - 10.0) < 1e-9 and abs(o.dy - 4.0) < 1e-9 and abs(o.dyaw) < 1e-9
+
+
+def test_pick_record_survives_transfer_leaving_view():
+    """拿取完成前一帧传递区在视野内，完成后离开视野：库存仍应扣 1（t_end 对齐效果可见的帧）。"""
+    from common.config import Config
+    from sense.backend.world_model import WorldModel
+    from simulation.arena.pilot import stands
+    sim = ready_at(RED)
+    sim.transfer[RED][BLOCK] = 2
+    sim.robots[RED].heading = (1.0, 0.0)
+    lv, x, y = next(iter(stands(sim, RED, ("pick", BLOCK))))
+    r = sim.robots[RED]
+    r.x, r.y, r.level = x, y, lv
+    aim(sim, RED, TRANSFER[RED])
+    front, src = SurrogateFrontend(CameraRig()), SelfInfoSource()
+    wm = WorldModel(RED, Config(), CameraRig(), (r.x, r.y, 0.0))
+    det = front.observe(sim, RED)[0]
+    assert any(t.owner == RED for t in det.transfers)
+    wm.update(det)
+    assert wm.state().supply.blocks == 2
+    assert sim.start(RED, ("pick", BLOCK))
+    while r.action is not None:
+        wm.update(front.observe(sim, RED)[0])
+        sim.step({})
+    assert sim.transfer[RED][BLOCK] == 1
+    aim(sim, RED, angle_offset=math.pi)              # 完成后云台转开，传递区离开视野
+    det = front.observe(sim, RED)[0]
+    assert not any(t.owner == RED for t in det.transfers)
+    wm.update(det)
+    wm.update_self(src.make(sim, RED, None, None, 0))
+    assert wm.state().supply.blocks == 1

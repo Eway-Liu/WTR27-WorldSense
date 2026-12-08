@@ -27,7 +27,8 @@ def aim(sim, team, ws, gaze, pilot):
         return None, True
     if gaze == GAZE_SCAN:
         rig, r = sim.rig, sim.robots[team]
-        rel = team_side(team) * _triangle(sim.t * rig.pan_speed, rig.pan_limit)  # 蓝方先向反方向扫，两队互为镜像
+        limit = min(rig.pan_limit, math.pi - 1e-6)   # 贴着 ±π 但不越过接缝，否则峰值处会折到对侧
+        rel = team_side(team) * _triangle(sim.t * rig.pan_speed, limit)  # 蓝方先向反方向扫，两队互为镜像
         return math.atan2(r.heading[1], r.heading[0]) + rel, False
     if gaze == GAZE_OPPONENT:
         o = ws.opponent

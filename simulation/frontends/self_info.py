@@ -10,6 +10,9 @@ class SelfInfoSource:
     里程计位移换到上次调用时的机体坐标系；finished 的 t_start 近似为
     t_end - sim.duration(team, 动作)（失败尝试按 fail_time_ratio 倍，由 duration(("fail", a)) 给出）；
     放块时按事件结束后的塔状态估算耗时，可能略有偏差，下限截到 0。
+    Sim 事件以 tick 推进前的 self.t 记账，效果要到下一帧（t + dt）才可见；
+    这里把 t_start / t_end 都平移 dt，使 t_end 与首个体现该效果的帧时间一致，
+    WorldModel 的"t_end > 帧时刻"判断才不会把它当成已被该帧反映而丢弃。
     """
 
     def __init__(self):
@@ -36,7 +39,8 @@ class SelfInfoSource:
             if who != team:
                 continue
             span = sim.duration(team, action if ok else ("fail", action))
-            finished.append(ActionRecord(action, max(0.0, t - span), t, ok))
+            t_end = t + sim.cfg.dt
+            finished.append(ActionRecord(action, max(0.0, t_end - span), t_end, ok))
 
         perf = {k: sim.param(team, k) for k in sim.perf[team]}
         return SelfInfo(sim.t, team, odo, r.level, r.gimbal, gaze, current, last, finished, perf)
