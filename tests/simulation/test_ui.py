@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pygame
 import pytest
 
-from worldsense import fonts, ui
+from simulation import fonts, ui
 
 
 @pytest.mark.parametrize("has_system_font", [True, False])

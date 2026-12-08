@@ -8,12 +8,15 @@ import random
 
 import pygame
 
-from .config import Config
-from .field import BLUE, FENCE, L1_HALF, L2_HALF, PEDESTAL, PEDESTAL_R, RED, SITE, SITES, TRANSFER, team_side
+from common.config import Config
+from common.field import BLUE, FENCE, L1_HALF, L2_HALF, PEDESTAL, PEDESTAL_R, RED, SITE, SITES, TRANSFER, team_side
+from common.rules import BLOCK, TOP
+from strategy.actions import WAIT
+
+from .arena.match import Agent
+from .arena.pilot import macro_of, primitive
+from .arena.sim import Command, Sim
 from .fonts import font_path
-from .match import Agent
-from .pilot import WAIT, macro_of, primitive
-from .sim import BLOCK, TOP, Command, Sim
 
 W, H = 1200, 700
 S = 0.086                   # 像素 / mm

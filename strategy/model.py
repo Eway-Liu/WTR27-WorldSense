@@ -2,8 +2,9 @@
 import torch
 import torch.nn as nn
 
-from .obs import OBS_DIM, OBS_VERSION, encode, encode_mask, to_real
-from .pilot import N_MACROS
+from strategy.actions import N_MACROS, to_real
+
+from .obs import OBS_DIM, OBS_VERSION, encode, encode_mask
 
 
 def _ortho(layer, gain):

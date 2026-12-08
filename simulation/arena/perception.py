@@ -4,8 +4,8 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Optional
 
-from .config import PERF_KEYS, action_perf_key
-from .field import L2_HALF, L2_HEIGHT, PEDESTAL, PEDESTAL_HEIGHT, SITES, TRANSFER
+from common.config import PERF_KEYS, action_perf_key
+from common.field import L2_HALF, L2_HEIGHT, PEDESTAL, PEDESTAL_HEIGHT, SITES, TRANSFER
 
 SITE_SIGHT_HEIGHT = 175.0  # mm，统一用塔基中心高度作为塔位的检测点
 

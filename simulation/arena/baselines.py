@@ -5,10 +5,12 @@
 import math
 import random
 
-from .field import SITES, TRANSFER, team_side
-from .pilot import (FLIP_TOP, N_MACROS, PICK_BLOCK, PICK_STONE, PICK_TOP, PLACE_BLOCK,
-                    PLACE_STONE, PLACE_TOP, WAIT, valid)
-from .sim import BLOCK, TOP
+from common.field import SITES, TRANSFER, team_side
+from common.rules import BLOCK, TOP
+from strategy.actions import (FLIP_TOP, N_MACROS, PICK_BLOCK, PICK_STONE, PICK_TOP, PLACE_BLOCK,
+                              PLACE_STONE, PLACE_TOP, WAIT)
+
+from .pilot import valid
 
 
 def _order(team, style):

@@ -7,8 +7,8 @@
 """
 import argparse
 
-from worldsense.baselines import NAMES, make
-from worldsense.ui import Game
+from simulation.arena.baselines import NAMES, make
+from simulation.ui import Game
 
 
 def player(name):
@@ -16,7 +16,7 @@ def player(name):
         return "human"
     if name in NAMES:
         return (name, make(name))
-    from worldsense.model import load_policy
+    from strategy.model import load_policy
     return ("神经网络", load_policy(name))
 
 

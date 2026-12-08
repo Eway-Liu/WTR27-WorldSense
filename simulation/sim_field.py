@@ -13,7 +13,7 @@
     地面区域   11000 × 11000
     第1层 L1   6000 × 6000，高出地面 600，四周 50 厚、50 高围栏（传递区处开口）
     第2层 L2   3000 × 3000，高出 L1 300（即离地 900）
-    建造位     500 × 500，L1 六处、L2 四处，编号见 worldsense/field_layout.py
+    建造位     500 × 500，L1 六处、L2 四处，编号见 common/field_layout.py
     塔         塔基(350) + 中段(350) + 塔顶(200)，每层可为空，颜色可选
     中央基座   L2 中央，∅270，高 800
     五色石基座 地面第二公共区中央，∅270，高 500
@@ -39,7 +39,7 @@ PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from worldsense.field import BLUE, PEDESTAL_HEIGHT, PEDESTAL_R, RED, SITE, SITES
+from common.field import BLUE, PEDESTAL_HEIGHT, PEDESTAL_R, RED, SITE, SITES
 
 # --------------------------------------------------------------------------- #
 # 规则书里的场地常量（mm）

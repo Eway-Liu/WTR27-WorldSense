@@ -3,11 +3,11 @@ import pytest
 import torch
 
 import train
-from worldsense.baselines import make
-from worldsense.match import play
-from worldsense.model import Net, NetPolicy, build, load_policy
-from worldsense.obs import OBS_DIM
-from worldsense.pilot import N_MACROS
+from simulation.arena.baselines import make
+from simulation.arena.match import play
+from strategy.model import Net, NetPolicy, build, load_policy
+from strategy.obs import OBS_DIM
+from strategy.actions import N_MACROS
 
 
 def batch(b, t, seed=0):

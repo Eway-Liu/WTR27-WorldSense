@@ -3,13 +3,13 @@ import random
 
 import pytest
 
-from worldsense.baselines import NAMES, make
-from worldsense.config import PERF_KEYS, Config, perf_factors, random_perf
-from worldsense.field import BLUE, RED, SITES, legal
-from worldsense.match import play
-from worldsense.pilot import (FLIP_TOP, N_MACROS, PICK_TOP, PLACE_BLOCK, PLACE_TOP, mask,
+from simulation.arena.baselines import NAMES, make
+from common.config import PERF_KEYS, Config, perf_factors, random_perf
+from common.field import BLUE, RED, SITES, legal
+from simulation.arena.match import play
+from simulation.arena.pilot import (FLIP_TOP, N_MACROS, PICK_TOP, PLACE_BLOCK, PLACE_TOP, mask,
                               stands, valid)
-from worldsense.sim import BLOCK, TOP, Command, Sim, Tower
+from simulation.arena.sim import BLOCK, TOP, Command, Sim, Tower
 
 
 def ready(team=RED, items=(), near=None, level=1):
@@ -242,7 +242,7 @@ def test_baselines_play_full_matches(a, b):
 def test_human_controls(monkeypatch):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     import pygame
-    from worldsense.ui import Game
+    from simulation.ui import Game
 
     g = Game("human", ("l2", make("l2")), seed=1)
     sim, me = g.sim, g.sim.robots[RED]

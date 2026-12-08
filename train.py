@@ -22,11 +22,12 @@ import time
 import numpy as np
 import torch
 
-from worldsense.baselines import NAMES, make
-from worldsense.config import random_perf
-from worldsense.match import Match, play
-from worldsense.model import Net, NetPolicy, build
-from worldsense.obs import encode, encode_mask, to_real
+from common.config import random_perf
+from simulation.arena.baselines import NAMES, make
+from simulation.arena.match import Match, play
+from strategy.actions import to_real
+from strategy.model import Net, NetPolicy, build
+from strategy.obs import encode, encode_mask
 
 GAMMA, LAMBDA = 0.999, 0.98     # 按比赛时间算：每秒的折扣（高层动作时长不等，不按决策次数）
 CLIP, ENT_COEF, VF_COEF = 0.2, 0.01, 0.5

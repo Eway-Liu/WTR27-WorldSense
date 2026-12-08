@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -26,8 +27,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from sim_field import Field, Camera, tower_union_visibility
-from worldsense.fonts import MPL_FONTS
+# 支持从 simulation 目录直接运行脚本（任务 2 统一处理）。
+PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from simulation.sim_field import Field, Camera, tower_union_visibility
+from simulation.fonts import MPL_FONTS
 
 plt.rcParams["font.sans-serif"] = MPL_FONTS
 plt.rcParams["axes.unicode_minus"] = False

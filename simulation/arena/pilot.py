@@ -7,25 +7,14 @@ import heapq
 import math
 import random
 
-from .field import PEDESTAL, SITES, TRANSFER, legal, team_side
-from .sim import BLOCK, TOP, Command
+from common.field import PEDESTAL, SITES, TRANSFER, legal, team_side
+from common.rules import BLOCK, TOP
+from strategy.actions import (FLIP_TOP, MACRO_TIMEOUT, N_MACROS, N_SITES, PICK_BLOCK, PICK_STONE, PICK_TOP,  # noqa: F401
+                              PLACE_BLOCK, PLACE_STONE, PLACE_TOP, WAIT, macro_name)
 
-N_SITES = len(SITES)
-WAIT, PICK_BLOCK, PICK_TOP = 0, 1, 2
-PLACE_BLOCK, PLACE_TOP, FLIP_TOP = 3, 3 + N_SITES, 3 + 2 * N_SITES
-PICK_STONE, PLACE_STONE = 3 + 3 * N_SITES, 4 + 3 * N_SITES
-N_MACROS = 5 + 3 * N_SITES
+from .sim import Command
 
 WAIT_TIME = 1.0
-MACRO_TIMEOUT = 20.0
-
-
-def macro_name(m):
-    if m in (WAIT, PICK_BLOCK, PICK_TOP, PICK_STONE, PLACE_STONE):
-        return {WAIT: "WAIT", PICK_BLOCK: "PICK_BLOCK", PICK_TOP: "PICK_TOP",
-                PICK_STONE: "PICK_STONE", PLACE_STONE: "PLACE_STONE"}[m]
-    kind, i = divmod(m - PLACE_BLOCK, N_SITES)
-    return f"{('PLACE_BLOCK', 'PLACE_TOP', 'FLIP_TOP')[kind]}({i})"
 
 
 def primitive(m):

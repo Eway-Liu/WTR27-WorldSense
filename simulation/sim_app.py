@@ -24,12 +24,17 @@ except ImportError:                                  # pragma: no cover
     print("需要 pygame：本仓库 venv 里已自带（pygame 2.6.1）", file=sys.stderr)
     raise
 
-from camera_frame import render_camera_frame
-from sim_field import (BLUE, BOX_EDGES, BOX_FACES, L1_TOP_Z, RED, SITES, TEAM_BLOCK_COLORS, TOP_LABELS,
+# 支持从 simulation 目录直接运行脚本（任务 2 统一处理）。
+PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from simulation.camera_frame import render_camera_frame
+from simulation.sim_field import (BLUE, BOX_EDGES, BOX_FACES, L1_TOP_Z, RED, SITES, TEAM_BLOCK_COLORS, TOP_LABELS,
                        TOP_STATES, Box, Camera, Field, TowerState, VisibleSurfaces, clip_polygon,
                        default_tower_state, field_paint, parse_tower_states, tower_union_visibility,
                        tower_visibility, visible_block_surfaces)
-from worldsense.fonts import font_path
+from simulation.fonts import font_path
 
 WIDTH, HEIGHT = 1400, 900
 SCENE_WIDTH = 920

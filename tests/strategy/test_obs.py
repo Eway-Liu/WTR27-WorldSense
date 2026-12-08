@@ -1,14 +1,15 @@
 import numpy as np
 import pytest
 
-from worldsense.baselines import make
-from worldsense.config import PERF_KEYS, Config
-from worldsense.field import BLUE, RED, SITES
-from worldsense.match import Match, play
-from worldsense.obs import (MACRO_DIM, MIRROR, N_KINDS, OBS_DIM, PEDESTAL_DIM, ROBOT_DIM, SPEED_SCALE,
+from simulation.arena.baselines import make
+from common.config import PERF_KEYS, Config
+from common.field import BLUE, RED, SITES
+from simulation.arena.match import Match, play
+from strategy.obs import (MACRO_DIM, MIRROR, N_KINDS, OBS_DIM, PEDESTAL_DIM, ROBOT_DIM, SPEED_SCALE,
                             SUPPLY_DIM, TIME_SCALE, TOWER_DIM, encode, encode_mask, to_real)
-from worldsense.pilot import FLIP_TOP, N_MACROS, PICK_BLOCK, PLACE_BLOCK, PLACE_TOP, WAIT, Pilot
-from worldsense.sim import BLOCK, TOP, Command, Sim, Tower
+from simulation.arena.pilot import Pilot
+from strategy.actions import FLIP_TOP, N_MACROS, PICK_BLOCK, PLACE_BLOCK, PLACE_TOP, WAIT
+from simulation.arena.sim import BLOCK, TOP, Command, Sim, Tower
 
 POSE_CONF = 1 + 2 * ROBOT_DIM
 PERF_CONF = slice(POSE_CONF + 1, POSE_CONF + 1 + len(PERF_KEYS))

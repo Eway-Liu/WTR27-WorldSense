@@ -5,13 +5,12 @@
 """
 import numpy as np
 
-from .config import PERF_KEYS
-from .field import BLUE, SITES, team_side
-from .pilot import MACRO_TIMEOUT, N_MACROS, N_SITES, PLACE_BLOCK, macro_of, mask
-from .sim import BLOCK, TOP, construction_scores
+from common.config import PERF_KEYS
+from common.field import BLUE, SITES, team_side
+from common.rules import BLOCK, TOP, construction_scores
+from simulation.arena.pilot import macro_of, mask  # 临时：违反层边界，任务 11 修复
+from strategy.actions import MACRO_TIMEOUT, MIRROR, N_MACROS, N_SITES, PLACE_BLOCK, to_real  # noqa: F401
 
-# 东西镜像（Y 取反）后的建塔处编号
-MIRROR = tuple(next(j.id for j in SITES if (j.x, j.y) == (s.x, -s.y)) for s in SITES)
 N_KINDS = 8                              # 高层动作的类别数（三类放置/翻转不分建塔处）
 MACRO_DIM = N_KINDS + N_SITES            # 一个高层动作的编码：类别 one-hot + 目标建塔处 one-hot
 ROBOT_DIM = 7 + len(PERF_KEYS)
@@ -26,14 +25,6 @@ OBS_VERSION = 4  # 观测的含义或顺序变了就加一，旧模型会拒绝�
 
 SPEED_SCALE, TIME_SCALE = 2000.0, 5.0  # 性能参数的归一化：速度 mm/s、动作耗时 s
 POS_SCALE = 3000.0  # 位置的归一化（mm）
-
-
-def to_real(team, m):
-    """网络视角下的高层动作编号 -> 真实编号（红方不变）。"""
-    if team != BLUE or not PLACE_BLOCK <= m < PLACE_BLOCK + 3 * N_SITES:
-        return m
-    kind, i = divmod(m - PLACE_BLOCK, N_SITES)
-    return PLACE_BLOCK + kind * N_SITES + MIRROR[i]
 
 
 _REAL = tuple(tuple(to_real(t, m) for m in range(N_MACROS)) for t in (0, 1))

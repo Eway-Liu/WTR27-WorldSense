@@ -17,11 +17,11 @@ import random
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .config import Config, action_perf_key, perf_factors
-from .field import BLUE, L2_HALF, PEDESTAL, RED, SITES, START, TRANSFER, legal, team_side
-from .perception import Perception
+from common.config import Config, action_perf_key, perf_factors
+from common.field import BLUE, L2_HALF, PEDESTAL, RED, SITES, START, TRANSFER, legal, team_side
+from common.rules import BLOCK, TOP, construction_scores, next_batch, protected  # noqa: F401
 
-BLOCK, TOP = "block", "top"
+from .perception import Perception
 
 
 @dataclass
@@ -48,19 +48,6 @@ class Robot:
     left: float = 0.0   # 当前动作剩余时间
     total: float = 0.0  # 当前动作总时长
     heading: tuple = (1.0, 0.0)
-
-
-def construction_scores(cfg, towers, pedestal):
-    scores = [0, 0]
-    for site, tower in zip(SITES, towers):
-        lv = site.level - 1
-        for owner, points in zip(tower.blocks, (cfg.base_points, cfg.middle_points)):
-            scores[owner] += points[lv]
-        if tower.top is not None:
-            scores[tower.top] += cfg.top_points[lv]
-    if pedestal is not None:
-        scores[pedestal] += cfg.stone_points
-    return scores
 
 
 class Sim:
@@ -233,7 +220,7 @@ class Sim:
             if self.unlocked[team]:
                 continue
             full = self.full_towers(team)
-            if len(full) >= 2 and any(SITES[i].owner is None for i in full):
+            if protected(full):
                 self.unlocked[team] = True
                 if self.pedestal is None:  # TR 去取五色石，期间不投放
                     self.stone_eta[team] = self.t + self.cfg.stone_fetch_time
@@ -270,22 +257,17 @@ class Sim:
             if t < self.next_delivery[team] - 1e-9:
                 continue
             d = self.delivered[team]
-            for _ in c.tr_cycle:  # 跳过已经送完的品类
-                nb, nt = c.tr_cycle[self.batch_idx[team] % len(c.tr_cycle)]
-                nb = min(nb, c.blocks_per_team - d[BLOCK])
-                nt = min(nt, c.tops_per_team - d[TOP])
-                if nb + nt:
-                    break
-                self.batch_idx[team] += 1
-            else:
+            batch = next_batch(c, d, self.batch_idx[team])
+            if batch is None:
                 self.next_delivery[team] = math.inf
                 continue
+            nb, nt, next_idx = batch
             if sum(self.transfer[team].values()) + nb + nt > c.transfer_capacity:
                 continue  # 传递区放不下，TR 原地等待
             for item, n in ((BLOCK, nb), (TOP, nt)):
                 self.transfer[team][item] += n
                 d[item] += n
-            self.batch_idx[team] += 1
+            self.batch_idx[team] = next_idx
             self.next_delivery[team] = t + c.tr_period
 
     def step(self, commands):

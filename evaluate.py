@@ -6,9 +6,9 @@
 """
 import argparse
 
-from worldsense.baselines import NAMES, make
-from worldsense.field import SITES
-from worldsense.match import play
+from simulation.arena.baselines import NAMES, make
+from common.field import SITES
+from simulation.arena.match import play
 
 
 def kind(i):
@@ -27,7 +27,7 @@ if __name__ == "__main__":
     if args.player in NAMES:
         policy = make(args.player, args.seed)
     else:
-        from worldsense.model import load_policy
+        from strategy.model import load_policy
         policy = load_policy(args.player)
 
     print(f"{args.player}，每个对手 {args.games} 局，对手性能 x{args.opp_perf}")

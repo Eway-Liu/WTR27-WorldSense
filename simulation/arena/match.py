@@ -1,6 +1,7 @@
 """决策层的对局循环：策略在上一个高层动作结束时做下一次决策。"""
-from .config import Config
-from .field import BLUE, RED
+from common.config import Config
+from common.field import BLUE, RED
+
 from .pilot import Pilot
 from .sim import Sim
 
