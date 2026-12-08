@@ -6,7 +6,7 @@ Robocon 2027 BR 的感知与决策模块。核心思路是把"看"和"想"分开
 - **决策（strategy）** 负责"想"：先由 `WorldModel` 把检测序列和本机信息整理成对局面的判断 `WorldState`（各建塔处的堆叠状态、本方补给、本机与对手的位置和手持物、对手意图、比分估计等），再由神经网络根据 `WorldState` 实时选择高层动作和云台注视目标。决策部分不读仿真真值，也不做视线判断。
 - **仿真（simulation）** 目前代替真实相机和赛场。将来把仿真图像换成实拍图像，视觉和决策代码不改就能上车。
 
-完整设计见 [docs/superpowers/specs/2026-12-08-worldstate-vision-design.md](docs/superpowers/specs/2026-12-08-worldstate-vision-design.md)，阶段 0–1 的实施计划见 [docs/superpowers/plans/2026-12-08-worldstate-phase0-1.md](docs/superpowers/plans/2026-12-08-worldstate-phase0-1.md)。
+完整设计见 [docs/superpowers/specs/2026-12-08-worldstate-vision-design.md](docs/superpowers/specs/2026-12-08-worldstate-vision-design.md)，阶段 0–1 的实施计划见 [docs/superpowers/plans/2026-12-08-worldstate-phase0-1.md](docs/superpowers/plans/2026-12-08-worldstate-phase0-1.md)。负责视觉部分的同学请看 [视觉部分接口文档](docs/sense-interface.md)。
 
 # 设计
 
