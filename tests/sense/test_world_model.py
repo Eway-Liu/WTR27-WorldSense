@@ -241,3 +241,34 @@ def test_stale_localization_does_not_rewind_pose():
     x = wm.state().me.x
     wm.update(frame(t=2.0, localization=Localization(1.5, 0.0, 0.0, 0.0, np.eye(3))))
     assert wm.state().me.x == x
+
+
+def test_returned_state_is_independent_of_model():
+    wm = WorldModel(RED, CFG, CameraRig(), START)
+    wm.update(frame(1.0, towers=[tower_obs(4, "red")],
+                    movers=[MoverObs(1000.0, -2000.0, np.eye(2), 1, 700.0, 1.0,
+                                     Holding.known(1, False, False))],
+                    localization=Localization(1.0, 100.0, 2000.0, 0.5, np.eye(3))))
+    from common.worldstate import MacroStatus
+    status = MacroStatus(3, 0, "running", 0.0, None)
+    wm.update_self(SelfInfo(1.0, RED, None, 1, 0.0, 0, status, None, [],
+                            {k: float(getattr(CFG, k)) for k in PERF_KEYS}))
+    ws = wm.state()
+    ws.towers[4].probs[:] = 0
+    ws.towers[4].last_seen = 99.0
+    ws.me.pose_cov[:] = 7
+    ws.me.perf["robot_speed"] = 1.0
+    ws.me.current.status = "aborted"
+    ws.opponent.holding.blocks[:] = 0
+    ws.opponent.pos_cov[:] = 7
+    ws.opponent.intent[:] = 0
+    ws.opponent.perf_conf["robot_speed"] = 1.0
+    ws.supply.blocks = 99.0
+    ws.pedestal[:] = 0
+    again = wm.state()
+    assert again.towers[4].probs[tower_state_index((RED,), None)] == 1 and again.towers[4].last_seen == 1.0
+    assert (again.me.pose_cov == np.eye(3)).all() and again.me.perf["robot_speed"] == CFG.robot_speed
+    assert again.me.current.status == "running"
+    assert again.opponent.holding.blocks[1] == 1 and (again.opponent.pos_cov == np.eye(2)).all()
+    assert again.opponent.intent.sum() > 0 and again.opponent.perf_conf["robot_speed"] == 0.0
+    assert again.supply.blocks == 0.0 and again.pedestal[0] == 1

@@ -27,7 +27,9 @@ def _hold_block(m, x, y, towers=()):
     r.action, r.level, r.x, r.y, r.items = None, 1, x, y, [BLOCK]
     frame = FrameDetections(sim.t, "gimbal", None, list(towers), None, [], [],
                             Holding.known(1, False, False))
-    m.seats[RED].world.update(frame)
+    seat = m.seats[RED]
+    seat.world.update(frame)
+    seat.ws = seat.world.state()
 
 
 def setup_holding_block_believing_tower4_has_base(m):
@@ -39,11 +41,9 @@ def setup_holding_block_believing_tower4_has_base(m):
 
 
 def drive(m, policies, until, limit=60.0):
-    """循环 run() / pending() / assign()；不在 policies 里的队伍用规则基线 l2。"""
+    """循环 run() / pending() / assign()；不在 policies 里的队伍用规则基线 l2（Match 需以 truth 标记）。"""
     base = make("l2")
-    for t in (RED, BLUE):
-        if t not in policies:
-            m.seats[t].uses_truth = True
+    assert all(m.seats[t].uses_truth == (t not in policies) for t in (RED, BLUE))
     while not until():
         assert not m.sim.done and m.sim.t < limit
         for t in m.pending():
@@ -63,7 +63,7 @@ def test_premise_failure_triggers_redecision_with_aborted_status():
             return Decision(PLACE_BLOCK + 4, GAZE_SITE + 4)
         return Decision(WAIT, GAZE_AUTO)
 
-    m = Match(seed=0)
+    m = Match(seed=0, truth=(False, True))
     setup_holding_block_believing_tower4_has_base(m)   # 本方手持地块；WorldModel 里 4 号为 1 个红塔基
     m.sim.towers[4] = Tower([RED, BLUE])               # 真值：对手已放中段
     drive(m, {RED: policy}, until=lambda: len(seen) >= 2)
@@ -83,7 +83,7 @@ def _hold_block_at_start(m):
 
 
 def test_same_macro_on_period_does_not_restart():
-    m = Match(seed=0)
+    m = Match(seed=0, truth=(False, True))
     _hold_block_at_start(m)
     pilot = m.seats[RED].pilot
     calls = []
@@ -101,7 +101,7 @@ def test_same_macro_on_period_does_not_restart():
 
 
 def test_period_trigger_every_second():
-    m = Match(seed=0)
+    m = Match(seed=0, truth=(False, True))
     _hold_block_at_start(m)
     calls = []
 
@@ -116,17 +116,17 @@ def test_period_trigger_every_second():
 
 
 def test_truth_policy_aborts_when_truth_premise_fails():
-    m = Match(seed=0)
+    m = Match(seed=0, truth=(True, True))
     _hold_block_at_start(m)
     seat = m.seats[RED]
-    seat.uses_truth = True
     m.assign(RED, Decision(PLACE_BLOCK + 4))
     assert m.pending() == []
     m.sim.towers[4] = Tower([BLUE, BLUE])
     m.sim.step({})
     assert m.pending() == [RED]
     assert seat.pilot.idle and seat.pilot.status.last.status == "aborted"
-    assert m.world_state(RED).me.last.status == "aborted"
+    assert m.world_state(RED) is seat.ws                 # 与 Pilot 用的是同一个 WorldState
+    assert seat.ws.me.last.status == "aborted" and seat.ws.me.current is None
 
 
 @pytest.mark.parametrize("a", NAMES)

@@ -79,14 +79,15 @@ class Seat:
 class Match:
     """对局循环：pending() 列出需要决策的队伍，assign() 下达 Decision，run() 推进到下一次需要决策。
 
-    规则基线一方需把 seats[team].uses_truth 设为 True，并自行调用 policy(sim, team)。
+    truth[team] 为 True 表示该队由真值策略（规则基线）驱动，调用方自行调用 policy(sim, team)。
     """
 
-    def __init__(self, cfg=None, seed=None, perf=(1.0, 1.0), rig=None):
+    def __init__(self, cfg=None, seed=None, perf=(1.0, 1.0), rig=None, truth=(False, False)):
         self.sim = Sim(cfg or Config(), seed, perf, rig)
         self.seats = [Seat(t, self.sim.cfg, self.sim.rig, None if seed is None else seed * 2 + t)
                       for t in (RED, BLUE)]
         for seat in self.seats:
+            seat.uses_truth = bool(truth[seat.team])
             seat.sense(self.sim)
         self._tick, self._todo = None, set()
 
@@ -101,7 +102,8 @@ class Match:
         return sorted(self._todo)
 
     def world_state(self, team):
-        return self.seats[team].world.state()
+        """最近一次感知（或中断后刷新）的 WorldState，与 Pilot 使用的是同一个对象。"""
+        return self.seats[team].ws
 
     def assign(self, team, decision):
         self.seats[team].assign(self.sim, decision)

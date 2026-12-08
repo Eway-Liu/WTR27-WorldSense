@@ -190,6 +190,7 @@ class Pilot:
         self._last = None   # 上一个高层动作的 MacroStatus
         self.route = None
         self.t0 = 0.0
+        self.fired = False  # 原子动作已下达、结果还没从事件日志读到
 
     @property
     def idle(self):

@@ -2,7 +2,7 @@
 
 只依赖 common（与 numpy）。每个对象各自记录最近一次观测的时刻，只有不更旧的观测才覆盖。
 """
-import copy
+import dataclasses
 import math
 from types import SimpleNamespace
 
@@ -12,7 +12,7 @@ from common.config import Config
 from common.field import SITES, legal
 from common.rules import (BLOCK, TOP, TOWER_STATES, construction_scores, next_batch, protected,
                           tower_state_index)
-from common.worldstate import Holding, WorldState
+from common.worldstate import Holding, TowerBelief, WorldState
 from sense.detections import FrameDetections, SelfInfo
 from sense.rig import CameraRig
 
@@ -32,6 +32,27 @@ def _decode_tower(obs):
         return tower_state_index(blocks, top)
     except KeyError:
         return None
+
+
+def _copy_holding(h):
+    return Holding(np.array(h.blocks, dtype=float), h.top, h.stone)
+
+
+def _copy_status(s):
+    return None if s is None else dataclasses.replace(s)
+
+
+def _copy_state(ws):
+    """手写拷贝（比 deepcopy 快一个量级）：数组与可变字段都复制，返回值与模型内部状态互不影响。"""
+    me, opp = ws.me, ws.opponent
+    me = dataclasses.replace(me, pose_cov=me.pose_cov.copy(), holding=_copy_holding(me.holding),
+                             current=_copy_status(me.current), last=_copy_status(me.last), perf=dict(me.perf))
+    opp = dataclasses.replace(opp, pos_cov=None if opp.pos_cov is None else opp.pos_cov.copy(),
+                              holding=_copy_holding(opp.holding), perf=dict(opp.perf),
+                              perf_conf=dict(opp.perf_conf), intent=opp.intent.copy(), eta=opp.eta.copy())
+    towers = tuple(TowerBelief(tb.probs.copy(), tb.last_seen) for tb in ws.towers)
+    return dataclasses.replace(ws, me=me, supply=dataclasses.replace(ws.supply), opponent=opp, towers=towers,
+                               pedestal=ws.pedestal.copy(), score=ws.score.copy())
 
 
 def _expected_count(p):
@@ -184,7 +205,7 @@ class WorldModel:
         opp.last_seen, opp.x, opp.y = det.t, best.x, best.y
         opp.pos_cov, opp.level = np.array(best.cov, dtype=float), best.level
         if best.holding is not None:
-            opp.holding = copy.deepcopy(best.holding)
+            opp.holding = _copy_holding(best.holding)
 
     # ---------- 时间推进与 TR 复现 ----------
 
@@ -245,7 +266,7 @@ class WorldModel:
         return sum(d.values())
 
     def state(self) -> WorldState:
-        ws = copy.deepcopy(self._ws)
+        ws = _copy_state(self._ws)
         c, t = self.cfg, self._t
         ws.t, ws.t_remaining = t, max(0.0, c.match_time - t)
         ws.me.holding = Holding.known(max(0, min(2, self._n_blocks)), bool(self._top),
