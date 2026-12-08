@@ -15,7 +15,7 @@ def _free_slot(h):
 
 
 def _site_allowed(ws, i):
-    """对方专属建塔处不能放置。"""
+    """对方专属建塔处不能做任何建塔处动作（放块、放塔顶、翻转）。"""
     owner = SITES[i].owner
     return owner is None or owner == ws.team
 
@@ -45,7 +45,7 @@ def feasibility(ws, m, cfg):
         return (1.0 - h.blocks[0]) * t.p_open() * _site_allowed(ws, i)
     if kind == 1:
         return h.top * t.p_ready_for_top() * _site_allowed(ws, i)
-    return t.p_top(1 - ws.team) * _free_slot(h)
+    return t.p_top(1 - ws.team) * _free_slot(h) * _site_allowed(ws, i)
 
 
 def mask(ws, cfg):

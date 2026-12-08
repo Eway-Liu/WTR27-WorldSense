@@ -101,3 +101,10 @@ def test_wait_always_and_mask_shape():
     assert feasibility(ws, WAIT, CFG) == 1
     m = mask(ws, CFG)
     assert m.shape == (N_MACROS,) and m.dtype == bool and m[WAIT]
+
+
+def test_opponent_exclusive_site_blocks_flip():
+    opp_site = next(s.id for s in SITES if s.owner == BLUE)
+    ws = ws_with(holding=Holding.known(0, False, False))
+    set_tower(ws, opp_site, tower_state_index((RED, RED), BLUE))
+    assert feasibility(ws, FLIP_TOP + opp_site, CFG) == 0
