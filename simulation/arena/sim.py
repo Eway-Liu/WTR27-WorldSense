@@ -317,12 +317,14 @@ class Sim:
 
     def _gimbal(self, r, cmd):
         """云台以不超过 pan_speed*dt 的步长逼近目标相对转角，限位内沿区间移动，不绕过 ±π 接缝。"""
-        rig = self.rig
+        rig, side = self.rig, team_side(r.team)
+        # 转角在本队视角（蓝方取反）下归一化，±π 接缝两队互为镜像：否则正后方的目标双方都转到 −π
+        self_pan = side * rig.self_view_pan
         if cmd.gimbal_self:
-            target = rig.self_view_pan
+            target = self_pan
         elif cmd.gimbal is not None:
             body = math.atan2(r.heading[1], r.heading[0])
-            target = (cmd.gimbal - body + math.pi) % (2 * math.pi) - math.pi
+            target = side * ((side * (cmd.gimbal - body) + math.pi) % (2 * math.pi) - math.pi)
             r.gimbal_self = False
         else:
             return
@@ -330,7 +332,7 @@ class Sim:
         step = rig.pan_speed * self.cfg.dt
         r.gimbal += max(-step, min(step, target - r.gimbal))
         if cmd.gimbal_self:
-            diff = (r.gimbal - rig.self_view_pan + math.pi) % (2 * math.pi) - math.pi
+            diff = (r.gimbal - self_pan + math.pi) % (2 * math.pi) - math.pi
             r.gimbal_self = abs(diff) < math.radians(5)
 
     def step(self, commands):

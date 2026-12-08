@@ -1,7 +1,7 @@
 """云台瞄准：把策略给出的注视目标换成给仿真的云台指令。"""
 import math
 
-from common.field import PEDESTAL, SITES, TRANSFER
+from common.field import PEDESTAL, SITES, TRANSFER, team_side
 from strategy.actions import (GAZE_OPP_TRANSFER, GAZE_OPPONENT, GAZE_OWN_TRANSFER, GAZE_PEDESTAL, GAZE_SCAN,
                               GAZE_SELF, GAZE_SITE)
 
@@ -27,7 +27,7 @@ def aim(sim, team, ws, gaze, pilot):
         return None, True
     if gaze == GAZE_SCAN:
         rig, r = sim.rig, sim.robots[team]
-        rel = _triangle(sim.t * rig.pan_speed, rig.pan_limit)
+        rel = team_side(team) * _triangle(sim.t * rig.pan_speed, rig.pan_limit)  # 蓝方先向反方向扫，两队互为镜像
         return math.atan2(r.heading[1], r.heading[0]) + rel, False
     if gaze == GAZE_OPPONENT:
         o = ws.opponent

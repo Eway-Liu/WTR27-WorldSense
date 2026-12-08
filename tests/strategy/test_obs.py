@@ -1,16 +1,17 @@
 import math
 
 import numpy as np
+import pytest
 
 from common.config import Config
 from common.field import BLUE, RED, SITES, START
 from common.rules import tower_state_index
-from common.worldstate import Holding, MacroStatus, WorldState
+from common.worldstate import INTENT_KINDS, N_INTENTS, Holding, MacroStatus, WorldState, intent_index
 from simulation.arena.match import Match
-from strategy.actions import (GAZE_AUTO, GAZE_PEDESTAL, GAZE_SITE, MIRROR, N_MACROS, N_SITES, PICK_BLOCK, PLACE_BLOCK, Decision,
+from strategy.actions import (GAZE_AUTO, GAZE_SCAN, GAZE_SELF, GAZE_SITE, MIRROR, N_MACROS, N_SITES, PICK_BLOCK, PLACE_BLOCK, Decision,
                               gaze_to_real, to_real)
 from strategy.mask import mask
-from strategy.obs import (LAST, MACRO_DIM, OBS_DIM, STATUSES, TOWER_DIM, TOWERS, encode, encode_mask)
+from strategy.obs import (INTENT, LAST, MACRO_DIM, OBS_DIM, STATUSES, TOWER_DIM, TOWERS, encode, encode_mask)
 
 CFG = Config()
 
@@ -34,26 +35,28 @@ def test_action_mapping():
     assert to_real(BLUE, PLACE_BLOCK + 1) == PLACE_BLOCK + 8
 
 
-def own_first(ws):
-    """确定性 WorldState 策略（网络视角）：能在本方专属建塔处放就放，否则拿料，否则等待。
+def own_first(gaze):
+    """确定性 WorldState 策略（网络视角）：能在本方专属建塔处放就放，否则拿料，否则等待；云台固定看 gaze。"""
+    def policy(ws):
+        legal = encode_mask(ws, CFG)
+        own = [PLACE_BLOCK + i for i in range(N_SITES) if SITES[i].owner == RED]
+        m = next((a for a in own + [PICK_BLOCK] if legal[a]), 0)
+        return Decision(to_real(ws.team, m), gaze_to_real(ws.team, gaze))
+    return policy
 
-    云台看基座：AUTO 在目标正好位于车尾（±π）时双方同向转，仿真本身不是严格镜像。"""
-    legal = encode_mask(ws, CFG)
-    own = [PLACE_BLOCK + i for i in range(N_SITES) if SITES[i].owner == RED]
-    m = next((a for a in own + [PICK_BLOCK] if legal[a]), 0)
-    return Decision(to_real(ws.team, m), GAZE_PEDESTAL)
 
-
-def test_both_teams_see_a_mirrored_game_identically():
-    # 同一个确定性策略镜像对战，双方每次决策时看到的观测与掩码应完全相同
+@pytest.mark.parametrize("gaze", [GAZE_AUTO, GAZE_SCAN, GAZE_SELF], ids=["AUTO", "SCAN", "SELF"])
+def test_both_teams_see_a_mirrored_game_identically(gaze):
+    # 同一个确定性策略镜像对战，双方每次决策时看到的观测与掩码应完全相同（含云台 ±π 接缝、扫描方向、看自己）
     m = Match(seed=0)
+    pol = own_first(gaze)
     seen = {RED: [], BLUE: []}
     while not m.sim.done and m.sim.t < 25:
         todo = []
         for t in m.pending():
             ws = m.world_state(t)
             seen[t].append((ws.t, encode(ws, CFG), encode_mask(ws, CFG)))
-            todo.append((t, own_first(ws)))
+            todo.append((t, pol(ws)))
         for t, d in todo:
             m.assign(t, d)
         m.run()
@@ -64,6 +67,8 @@ def test_both_teams_see_a_mirrored_game_identically():
         assert (k1 == k2).all()
     assert any(o[LAST][:MACRO_DIM].any() for _, o, _ in seen[RED])
     assert any(k[PLACE_BLOCK:PLACE_BLOCK + N_SITES].any() for _, _, k in seen[RED])
+    r, b = m.sim.robots
+    assert r.gimbal == pytest.approx(-b.gimbal) and r.gimbal_self == b.gimbal_self
 
 
 def test_tower_probs_are_relative_to_own_colour():
@@ -84,6 +89,19 @@ def test_tower_probs_are_relative_to_own_colour():
     blue.towers[MIRROR[i]].probs[tower_state_index((RED,), None)] = 1
     tower = encode(blue, CFG)[TOWERS][i * TOWER_DIM:(i + 1) * TOWER_DIM]
     assert tower[tower_state_index((BLUE,), None)] == 1
+
+
+def test_intent_is_mirrored():
+    rng = np.random.default_rng(0)
+    red, blue = initial(RED), initial(BLUE)
+    red.opponent.intent = rng.dirichlet(np.ones(N_INTENTS))
+    blue.opponent.intent = red.opponent.intent.copy()
+    for k in INTENT_KINDS:
+        for i in range(N_SITES):
+            blue.opponent.intent[intent_index(k, MIRROR[i])] = red.opponent.intent[intent_index(k, i)]
+    np.testing.assert_allclose(encode(red, CFG), encode(blue, CFG), atol=1e-6)
+    assert not np.allclose(red.opponent.intent, blue.opponent.intent)
+    np.testing.assert_allclose(encode(red, CFG)[INTENT], red.opponent.intent, atol=1e-6)
 
 
 def test_aborted_status_is_encoded():

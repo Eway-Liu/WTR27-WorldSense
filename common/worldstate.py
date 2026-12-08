@@ -7,8 +7,18 @@ from .config import PERF_KEYS
 from .field import SITES
 from .rules import N_TOWER_STATES, TOWER_STATES
 
-# 10 塔位 × {放块、放塔顶、翻转} + {取料、还料、取五色石、放五色石、其他}
-N_INTENTS = 35
+# 对手意图的下标顺序：先按类别、再按塔位排建塔处类意图（{放块、放塔顶、翻转} × 10 塔位，与高层动作编号一致），
+# 其后依次为 {取料、还料、取五色石、放五色石、其他}。下标一律经 intent_index 计算。
+INTENT_KINDS = ("place_block", "place_top", "flip")
+INTENT_OTHERS = ("pick", "return", "pick_stone", "place_stone", "other")
+N_INTENTS = len(INTENT_KINDS) * len(SITES) + len(INTENT_OTHERS)
+
+
+def intent_index(kind, site=None):
+    """意图下标：建塔处类意图为 类别序号 * 塔位数 + site，其余为 3 * 塔位数 + 在 INTENT_OTHERS 中的序号。"""
+    if kind in INTENT_KINDS:
+        return INTENT_KINDS.index(kind) * len(SITES) + site
+    return len(INTENT_KINDS) * len(SITES) + INTENT_OTHERS.index(kind)
 
 
 @dataclass

@@ -13,7 +13,7 @@ import numpy as np
 from common.config import PERF_KEYS
 from common.field import BLUE, team_side
 from common.rules import TOWER_STATES, tower_state_index
-from common.worldstate import N_INTENTS
+from common.worldstate import INTENT_KINDS, INTENT_OTHERS, N_INTENTS, intent_index
 from .actions import MACRO_TIMEOUT, MIRROR, N_GAZES, N_MACROS, N_SITES, PLACE_BLOCK, gaze_to_real, to_real
 from .mask import mask
 
@@ -52,10 +52,8 @@ _SITE = (np.arange(N_SITES), np.array(MIRROR))
 _TOWER_STATE = tuple(np.array([tower_state_index(tuple(c ^ t for c in b), None if top is None else top ^ t)
                                for b, top in TOWER_STATES]) for t in (0, 1))
 _PEDESTAL = (np.array([0, 1, 2]), np.array([0, 2, 1]))
-# 意图顺序假定与高层动作一致：类别 k（放块 / 放塔顶 / 翻转）× 建塔处 i 为 k * N_SITES + i，其后 5 个与建塔处无关
-assert N_INTENTS == 3 * N_SITES + 5
-_INTENT = tuple(np.concatenate([(k * N_SITES + _SITE[t]) for k in range(3)] + [np.arange(3 * N_SITES, N_INTENTS)])
-                for t in (0, 1))
+_INTENT = tuple(np.array([intent_index(k, i) for k in INTENT_KINDS for i in _SITE[t]]
+                         + [intent_index(o) for o in INTENT_OTHERS]) for t in (0, 1))
 
 
 def encode_mask(ws, cfg):

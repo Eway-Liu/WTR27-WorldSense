@@ -31,3 +31,11 @@ def test_initial_arrays_not_shared_and_p_top():
     tb.probs[:] = 0
     tb.probs[tower_state_index((0, 1), RED)] = 1
     assert tb.p_top(RED) == 1 and tb.p_top(BLUE) == 0
+
+
+def test_intent_index_order():
+    from common.field import SITES
+    from common.worldstate import INTENT_KINDS, INTENT_OTHERS, N_INTENTS, intent_index
+    idx = [intent_index(k, i) for k in INTENT_KINDS for i in range(len(SITES))] + [intent_index(o) for o in INTENT_OTHERS]
+    assert idx == list(range(N_INTENTS)) and N_INTENTS == 35
+    assert intent_index("place_top", 4) == len(SITES) + 4 and intent_index("other") == N_INTENTS - 1
