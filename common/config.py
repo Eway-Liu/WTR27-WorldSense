@@ -22,12 +22,13 @@ def random_perf(rng, spread):
 
 
 def action_perf_key(action, has_base=False):
+    """动作对应的性能参数名；丢弃、还料耗时不受性能系数影响，返回 None。"""
     kind = action[0]
     if kind == "place":
         return "place_middle_time" if has_base else "place_base_time"
     return {"pick": "pick_time", "top": "place_top_time", "flip": "flip_time",
             "pick_stone": "stone_pick_time", "stone": "stone_place_time",
-            "climb": "climb_time"}[kind]
+            "climb": "climb_time"}.get(kind)
 
 
 @dataclass(frozen=True)

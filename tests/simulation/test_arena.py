@@ -7,7 +7,7 @@ from simulation.arena.baselines import NAMES, make
 from common.config import PERF_KEYS, Config, perf_factors, random_perf
 from common.field import BLUE, RED, SITES, legal
 from simulation.arena.match import play
-from simulation.arena.pilot import (FLIP_TOP, N_MACROS, PICK_TOP, PLACE_BLOCK, PLACE_TOP, mask,
+from simulation.arena.pilot import (Pilot, FLIP_TOP, N_MACROS, PICK_TOP, PLACE_BLOCK, PLACE_TOP, mask,
                               stands, valid)
 from simulation.arena.sim import BLOCK, TOP, Command, Sim, Tower
 
@@ -346,3 +346,25 @@ def test_gimbal_self_flag():
     assert r.gimbal_self
     sim.step({RED: Command(gimbal=0.0)})
     assert not r.gimbal_self
+
+
+def _run_pilot(sim, team, m):
+    p = Pilot(team, seed=0)
+    p.set(sim, m)
+    for _ in range(int(30 / sim.cfg.dt)):
+        if p.idle:
+            break
+        sim.step({team: p.command(sim)})
+    assert p.idle
+    return p.result
+
+
+def test_pilot_discards_in_place_and_returns_at_transfer():
+    from strategy.actions import DISCARD_BLOCK, RETURN_TOP
+    sim = ready(items=[BLOCK])
+    r = sim.robots[RED]
+    pos = (r.x, r.y)
+    assert _run_pilot(sim, RED, DISCARD_BLOCK) and (r.x, r.y) == pos and r.items == []
+    sim = ready(items=[TOP])
+    assert _run_pilot(sim, RED, RETURN_TOP)
+    assert sim.transfer[RED][TOP] == 1 and sim.robots[RED].items == []

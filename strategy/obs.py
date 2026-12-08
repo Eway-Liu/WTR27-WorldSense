@@ -11,7 +11,7 @@ from common.rules import BLOCK, TOP, construction_scores
 from simulation.arena.pilot import macro_of, mask  # 临时：违反层边界，任务 11 修复
 from strategy.actions import MACRO_TIMEOUT, MIRROR, N_MACROS, N_SITES, PLACE_BLOCK, to_real  # noqa: F401
 
-N_KINDS = 8                              # 高层动作的类别数（三类放置/翻转不分建塔处）
+N_KINDS = 11                             # 高层动作的类别数（三类放置/翻转不分建塔处）
 MACRO_DIM = N_KINDS + N_SITES            # 一个高层动作的编码：类别 one-hot + 目标建塔处 one-hot
 ROBOT_DIM = 7 + len(PERF_KEYS)
 OPP_ROBOT_DIM = ROBOT_DIM + 1 + len(PERF_KEYS)  # 可见性 + 每项性能置信度

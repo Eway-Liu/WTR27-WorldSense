@@ -7,7 +7,7 @@ import random
 
 from common.field import SITES, TRANSFER, team_side
 from common.rules import BLOCK, TOP
-from strategy.actions import (FLIP_TOP, N_MACROS, PICK_BLOCK, PICK_STONE, PICK_TOP, PLACE_BLOCK,
+from strategy.actions import (DISCARD_BLOCK, FLIP_TOP, PICK_BLOCK, PICK_STONE, PICK_TOP, PLACE_BLOCK,
                               PLACE_STONE, PLACE_TOP, WAIT)
 
 from .pilot import valid
@@ -154,7 +154,7 @@ class Random:
         self.rng = random.Random(seed)
 
     def __call__(self, sim, team):
-        return self.rng.choice([m for m in range(N_MACROS) if valid(sim, team, m)])
+        return self.rng.choice([m for m in range(DISCARD_BLOCK) if valid(sim, team, m)])
 
 
 def make(name, seed=None):

@@ -9,8 +9,8 @@ import random
 
 from common.field import PEDESTAL, SITES, TRANSFER, legal, team_side
 from common.rules import BLOCK, TOP
-from strategy.actions import (FLIP_TOP, MACRO_TIMEOUT, N_MACROS, N_SITES, PICK_BLOCK, PICK_STONE, PICK_TOP,  # noqa: F401
-                              PLACE_BLOCK, PLACE_STONE, PLACE_TOP, WAIT, macro_name)
+from strategy.actions import (DISCARD_BLOCK, FLIP_TOP, MACRO_TIMEOUT, N_MACROS, N_SITES, PICK_BLOCK, PICK_STONE, PICK_TOP,  # noqa: F401
+                              PLACE_BLOCK, PLACE_STONE, PLACE_TOP, RETURN_BLOCK, RETURN_TOP, WAIT, macro_name)
 
 from .sim import Command
 
@@ -27,6 +27,14 @@ def primitive(m):
         return ("pick_stone",)
     if m == PLACE_STONE:
         return ("stone",)
+    if m == DISCARD_BLOCK:
+        return ("discard",)
+    if m == RETURN_BLOCK:
+        return ("return", BLOCK)
+    if m == RETURN_TOP:
+        return ("return", TOP)
+    if m == WAIT:
+        return None
     kind, i = divmod(m - PLACE_BLOCK, N_SITES)
     return (("place", "top", "flip")[kind], i)
 
@@ -36,6 +44,10 @@ def macro_of(a):
     kind = a[0]
     if kind == "pick":
         return PICK_BLOCK if a[1] == BLOCK else PICK_TOP
+    if kind == "discard":
+        return DISCARD_BLOCK
+    if kind == "return":
+        return RETURN_BLOCK if a[1] == BLOCK else RETURN_TOP
     if kind in ("pick_stone", "stone"):
         return PICK_STONE if kind == "pick_stone" else PLACE_STONE
     if kind in ("place", "top", "flip"):
@@ -53,6 +65,11 @@ def valid(sim, team, m, view=None, *, check_target=True):
         return room and sim.transfer[team][BLOCK] > 0
     if m == PICK_TOP:  # 手里最多一个塔顶，避免拿了两个塔顶却无处可放而卡死
         return room and TOP not in r.items and sim.transfer[team][TOP] > 0
+    if m == DISCARD_BLOCK:
+        return BLOCK in r.items
+    if m in (RETURN_BLOCK, RETURN_TOP):
+        item = BLOCK if m == RETURN_BLOCK else TOP
+        return item in r.items and sum(sim.transfer[team].values()) < c.transfer_capacity
     if m == PICK_STONE:
         return sim.stone_ready[team] and not r.items and not r.stone
     if m == PLACE_STONE:
@@ -79,7 +96,10 @@ def mask(sim, team, view=None):
 def stands(sim, team, a):
     """执行原子动作 a 时可以站的位置 [(level, x, y)]。"""
     m, rad, reach = team_side(team), sim.cfg.robot_radius, sim.cfg.reach
-    if a[0] in ("pick", "pick_stone"):
+    if a[0] == "discard":
+        r = sim.robots[team]
+        return [(r.level, r.x, r.y)]
+    if a[0] in ("pick", "pick_stone", "return"):
         tx, ty = TRANSFER[team]
         return [(1, tx, ty - m * 450)]
     if a[0] == "stone":
