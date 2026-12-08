@@ -1,4 +1,8 @@
-"""包依赖边界：common 只依赖标准库与 numpy；sense 只依赖 common；strategy 只依赖 common（与 torch）。"""
+"""包依赖边界：common 只依赖标准库与 numpy；sense 只依赖 common；strategy 只依赖 common（与 torch）。
+
+strategy 内部再分一层：WorldModel 把检测整理成 WorldState，策略（动作、掩码、观测、网络）只读 WorldState，
+不直接读检测帧，也不 import WorldModel。
+"""
 import ast
 import sys
 from pathlib import Path
@@ -29,6 +33,21 @@ def test_package_boundaries():
                     assert top in allowed, f"{path} imports {top}"
                 else:
                     assert top in sys.stdlib_module_names or top in THIRD_PARTY[pkg], f"{path} imports {top}"
+
+
+def imported_modules(path):
+    """文件里 import 的完整模块名。"""
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), str(path))):
+        if isinstance(node, ast.Import):
+            yield from (alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            yield f"strategy.{node.module}" if node.level else node.module   # 只用于 strategy 下的文件
+
+
+def test_policy_reads_only_worldstate():
+    for name in ("actions.py", "mask.py", "obs.py", "model.py"):
+        for mod in imported_modules(ROOT / "strategy" / name):
+            assert mod not in ("common.detections", "strategy.world_model"), f"strategy/{name} imports {mod}"
 
 
 def test_relative_import_counts_as_own_package(tmp_path):

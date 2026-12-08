@@ -6,7 +6,7 @@ import pytest
 from common.field import BLUE, RED, SITES, legal
 from common.rules import tower_state_index
 from common.worldstate import Holding
-from sense.detections import FrameDetections, TowerObs
+from common.detections import FrameDetections, TowerObs
 from simulation.arena import pilot as pilot_mod
 from simulation.arena.baselines import NAMES, make
 from simulation.arena.match import Match, play

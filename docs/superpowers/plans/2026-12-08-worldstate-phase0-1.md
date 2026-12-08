@@ -1,5 +1,7 @@
 # 仓库重组与 WorldState 接口（阶段 0–1）实现计划
 
+> **状态：已完成并合入 `main`。** 完成后的修订：`WorldModel` 移到 `strategy/world_model.py`（决策部分），本机定位拆为 `sense/localizer.py`（视觉部分），`FrameDetections` / `SelfInfo` 等接口类型移到 `common/detections.py`。下文保留执行时的原貌，现行结构以设计文档为准。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 把仓库拆成 `common / sense / strategy / simulation` 四个包，让决策层只通过 `WorldState` 看世界；仿真用无噪声的代理前端和简化后端产生 `WorldState`，同时加入云台相机、丢弃 / 还料动作和"随时重新决策"。

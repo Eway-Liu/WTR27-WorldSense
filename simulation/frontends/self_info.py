@@ -1,7 +1,7 @@
 """由仿真真值生成车体自信息 SelfInfo（无噪声）。"""
 import math
 
-from sense.detections import ActionRecord, Odometry, SelfInfo
+from common.detections import ActionRecord, Odometry, SelfInfo
 
 
 class SelfInfoSource:

@@ -1,15 +1,12 @@
-import math
-
 import numpy as np
 
 from common.config import Config, PERF_KEYS
 from common.field import BLUE, RED, SITES
 from common.rules import BLOCK, TOP, tower_state_index
 from common.worldstate import Holding
-from sense.backend.world_model import WorldModel
-from sense.detections import (ActionRecord, FrameDetections, Localization, MoverObs, Odometry,
+from strategy.world_model import WorldModel
+from common.detections import (ActionRecord, FrameDetections, Localization, MoverObs, Odometry,
                               PedestalObs, SelfInfo, TowerObs, TransferObs)
-from sense.rig import CameraRig
 
 CFG = Config()
 START = (-1300.0, 2500.0, 0.0)
@@ -39,7 +36,7 @@ def info(t, odometry=None, finished=(), level=1):
 
 
 def make():
-    return WorldModel(RED, CFG, CameraRig(), START)
+    return WorldModel(RED, CFG, START)
 
 
 def test_tower_takes_latest_observation():
@@ -166,23 +163,19 @@ def test_unlock_delays_next_delivery():
     assert wm.state().supply.next_delivery == before + CFG.stone_fetch_time
 
 
-def test_pose_from_localization_then_odometry():
+def test_pose_comes_from_sense_estimate_and_older_is_ignored():
     wm = make()
-    wm.update(frame(t=1.0, localization=Localization(1.0, 0.0, 0.0, 0.0, np.eye(3))))
-    wm.update_self(info(t=1.1, odometry=Odometry(1.0, 1.1, 100.0, 0.0, 0.0)))
-    assert abs(wm.state().me.x - 100.0) < 1e-9 and abs(wm.state().me.y) < 1e-9
-    wm.update(frame(t=2.0, localization=Localization(2.0, 0.0, 0.0, math.pi / 2, np.eye(3))))
-    wm.update_self(info(t=2.1, odometry=Odometry(2.0, 2.1, 100.0, 0.0, 0.1)))
+    wm.update_pose(Localization(2.0, 100.0, 200.0, 0.5, 2 * np.eye(3)))
     me = wm.state().me
-    assert abs(me.y - 100.0) < 1e-9 and abs(me.yaw - (math.pi / 2 + 0.1)) < 1e-9
+    assert (me.x, me.y, me.yaw) == (100.0, 200.0, 0.5) and me.pose_cov[0, 0] == 2.0
+    wm.update_pose(Localization(1.0, 0.0, 0.0, 0.0, np.eye(3)))
+    assert wm.state().me.x == 100.0
 
 
-def test_late_odometry_is_dropped():
+def test_odometry_in_self_info_does_not_move_pose():
     wm = make()
-    wm.update_self(info(t=5.0, odometry=Odometry(4.9, 5.0, 10.0, 0.0, 0.0)))
-    x = wm.state().me.x
-    wm.update_self(info(t=5.1, odometry=Odometry(4.0, 4.1, 100.0, 0.0, 0.0)))
-    assert wm.state().me.x == x
+    wm.update_self(info(t=1.0, odometry=Odometry(0.9, 1.0, 100.0, 0.0, 0.0)))
+    assert wm.state().me.x == START[0]
 
 
 def test_opponent_pick_best_legal_and_velocity():
@@ -228,27 +221,12 @@ def test_stone_observed_before_replica_eta_is_ready():
     assert wm2.state().supply.stone_ready == 1
 
 
-def test_partially_overlapping_odometry_is_scaled():
-    wm = make()
-    wm.update(frame(t=1.0, localization=Localization(1.0, 0.0, 0.0, 0.0, np.eye(3))))
-    wm.update_self(info(t=1.2, odometry=Odometry(0.8, 1.2, 100.0, 0.0, 0.0)))
-    assert abs(wm.state().me.x - 50.0) < 1e-9   # 只有 1.0~1.2 一半有效
-
-
-def test_stale_localization_does_not_rewind_pose():
-    wm = make()
-    wm.update_self(info(t=2.0, odometry=Odometry(1.9, 2.0, 100.0, 0.0, 0.0)))
-    x = wm.state().me.x
-    wm.update(frame(t=2.0, localization=Localization(1.5, 0.0, 0.0, 0.0, np.eye(3))))
-    assert wm.state().me.x == x
-
-
 def test_returned_state_is_independent_of_model():
-    wm = WorldModel(RED, CFG, CameraRig(), START)
+    wm = WorldModel(RED, CFG, START)
     wm.update(frame(1.0, towers=[tower_obs(4, "red")],
                     movers=[MoverObs(1000.0, -2000.0, np.eye(2), 1, 700.0, 1.0,
-                                     Holding.known(1, False, False))],
-                    localization=Localization(1.0, 100.0, 2000.0, 0.5, np.eye(3))))
+                                     Holding.known(1, False, False))]))
+    wm.update_pose(Localization(1.0, 100.0, 2000.0, 0.5, np.eye(3)))
     from common.worldstate import MacroStatus
     status = MacroStatus(3, 0, "running", 0.0, None)
     wm.update_self(SelfInfo(1.0, RED, None, 1, 0.0, 0, status, None, [],

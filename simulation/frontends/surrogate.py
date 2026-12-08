@@ -6,7 +6,7 @@ import numpy as np
 from common.field import L2_HALF, L2_HEIGHT, PEDESTAL, PEDESTAL_HEIGHT, SITES, TRANSFER
 from common.rules import BLOCK, TOP
 from common.worldstate import Holding
-from sense.detections import FrameDetections, Localization, MoverObs, PedestalObs, TowerObs, TransferObs
+from common.detections import FrameDetections, Localization, MoverObs, PedestalObs, TowerObs, TransferObs
 from sense.rig import CameraRig
 
 SITE_SIGHT_HEIGHT = 175.0  # mm，塔位检测点统一取塔基中心高度

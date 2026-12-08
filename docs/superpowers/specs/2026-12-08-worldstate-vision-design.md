@@ -1,22 +1,24 @@
 # 视觉 World State 与双前端设计
 
-日期：2026-12-08　分支：`feat/simulation`
+日期：2026-12-08　分支：`feat/simulation`（已合入 `main`）
+
+> **修订（阶段 1 完成后）**：`WorldModel`（塔位信念、补给、手持物、对手跟踪、事件推断、意图预测）从视觉部分移到**决策部分**；**本机定位**仍属视觉部分（`sense/localizer.py`）。视觉部分的输出改为"单帧检测 + 本机位姿估计"，`FrameDetections`、`SelfInfo` 等接口类型移到 `common/detections.py`。下文已按此修订。
 
 ## 1. 目的
 
 把"看"和"想"彻底分开：
 
-- **决策层**（策略网络、动作掩码、执行器 Pilot）只接收一个结构化的 `WorldState`，不读仿真真值，也不做视线判断。
-- **视觉层**负责从相机图像（以及本机自身传感器）得到 `WorldState`。现在用仿真渲染图代替真实相机；将来把仿真图像换成实拍图像，视觉层的检测、融合、意图代码不改就能上车。
-- 决策模型训练需要几万局自博弈，不可能每个 tick 渲染并跑检测网络，因此视觉层有两个可互换的**前端**，共用同一个**后端**。
+- **视觉层（sense）**负责"看"：从相机图像得到单帧检测结果，并融合里程计估计本机位姿。现在用仿真渲染图代替真实相机；将来把仿真图像换成实拍图像，视觉层代码不改就能上车。
+- **决策层（strategy）**负责"想"：先由 `WorldModel` 把检测序列和本机信息整理成对局面的判断 `WorldState`（塔位信念、补给、对手跟踪、事件推断、意图预测），再由策略网络、动作掩码根据 `WorldState` 选择动作；执行器 Pilot 也只按 `WorldState` 判断。决策层不读仿真真值，也不做视线判断。
+- 决策模型训练需要几万局自博弈，不可能每个 tick 渲染并跑检测网络，因此视觉层有两个可互换的**前端**，共用同一个本机定位与决策层的 `WorldModel`。
 
 ## 2. 目标 / 非目标 / 反目标
 
 **目标**
 
-1. 定义 `WorldState`（决策层唯一输入）和 `FrameDetections`（单帧检测结果，前后端之间的唯一接口）。
+1. 定义 `WorldState`（策略的唯一输入）和 `FrameDetections`（单帧检测结果，视觉与决策之间的接口）。
 2. 决策层改为只读 `WorldState`；删除决策层中所有视线判断与真值读取（`Perception`、`sim.views`、`seen_tick == sim.tick` 一类检查）。
-3. 后端（融合 / 跟踪 / 事件推断 / 意图预测）：输入 `FrameDetections` 序列 + 本机自身信息，输出 `WorldState`。这份代码就是上车代码。
+3. `WorldModel`（决策层；融合 / 跟踪 / 事件推断 / 意图预测）：输入 `FrameDetections` 序列 + 本机位姿估计 + 本机自身信息，输出 `WorldState`。本机定位（视觉层）：输入定位观测与里程计，输出位姿估计。这两份代码都是上车代码。
 4. 代理前端：不出图，用仿真真值 + 相机几何 + 统计噪声直接生成 `FrameDetections`，供决策模型训练。
 5. 图像前端：仿真渲染图（将来是实拍图）→ 检测算法 → `FrameDetections`，供视觉模型训练、综合评估与对战。
 6. 用图像前端的实测误差拟合代理前端的噪声参数。
@@ -30,8 +32,8 @@
 
 **反目标（做了也算失败）**
 
-- 后端或决策层任何地方读到仿真真值（`sim.towers`、`sim.robots[对手]`、`sim.transfer` 等）。必须有测试守住这条边界。
-- 后端代码里出现"只有仿真才有"的分支，导致上车时需要重写。
+- 视觉层或决策层（含 `WorldModel`）任何地方读到仿真真值（`sim.towers`、`sim.robots[对手]`、`sim.transfer` 等）。必须有测试守住这条边界。
+- 本机定位或 `WorldModel` 里出现"只有仿真才有"的分支，导致上车时需要重写。
 - 代理前端的噪声和图像前端的真实误差长期脱节（第 5 阶段必须做校准）。
 - 决策训练吞吐量下降到不可用（代理前端开销目标：训练速度下降不超过 2 倍）。
 
@@ -48,7 +50,7 @@
 | 方案 | 做法 | 取舍 |
 |---|---|---|
 | A 全程渲染 | 每个 tick 渲染双方画面，图像管线出 `WorldState` | 最真实，但训练慢两三个数量级；改 GPU 渲染本身就是大工程。否决 |
-| **B 双前端共用后端** | 训练用代理前端，评估 / 对战 / 视觉训练用图像前端；代理噪声用图像前端实测拟合 | 维护两个前端；代理只能做到"统计上像"。**选用** |
+| **B 双前端共用定位与 WorldModel** | 训练用代理前端，评估 / 对战 / 视觉训练用图像前端；代理噪声用图像前端实测拟合 | 维护两个前端；代理只能做到"统计上像"。**选用** |
 | C 双前端、手设噪声 | 同 B，但噪声参数凭经验 | 起步快但会脱节；作为 B 的第 3 阶段起点 |
 
 用户的决定：**决策模型训练用代理前端；视觉模型训练、综合评估和对战用图像前端。**
@@ -61,15 +63,17 @@
            └─ 渲染 render(sim) ─► 图像 ─► 图像前端 ImageFrontend ──┘     (每帧)          │
 真实相机 ─────────────────────────► 图像 ─► 图像前端 ImageFrontend ─────►                │
                                                                                        ▼
-本机自身信息 SelfInfo（里程计增量、比赛时刻、本机动作日志、本机性能）──────► 后端 WorldModel
-                                                                                       │
-                                                                                       ▼
-                                                                                  WorldState
-                                                                                       │
-                                                 strategy（obs / mask / 网络）与执行器 ◄┘
+里程计增量 ─────────────────────────────────► 本机定位 Localizer ─► 位姿估计 ─┐  （以上为 sense）
+                                                                                      ▼
+本机自身信息 SelfInfo（比赛时刻、本机动作日志、本机性能）──────────────► WorldModel（strategy）
+                                                                                      │
+                                                                                      ▼
+                                                                                 WorldState
+                                                                                      │
+                                                strategy（obs / mask / 网络）与执行器 ◄┘
 ```
 
-每队一套 `前端 + WorldModel`，彼此独立。策略同时输出高层动作和云台注视目标（见 5.3），执行器负责驱动底盘和云台。仿真每个 tick 推进后，按相机帧率（默认 10 Hz，与 `dt = 0.1 s` 相同，可配置）为每队产生 `FrameDetections`，连同 `SelfInfo` 喂给该队的 `WorldModel`。
+每队一套 `前端 + 本机定位 + WorldModel`，彼此独立。策略同时输出高层动作和云台注视目标（见 5.3），执行器负责驱动底盘和云台。仿真每个 tick 推进后，按相机帧率（默认 10 Hz，与 `dt = 0.1 s` 相同，可配置）为每队产生 `FrameDetections`；定位观测与里程计交给该队的本机定位，检测结果、位姿估计与 `SelfInfo` 交给该队的 `WorldModel`。
 
 ### 5.1 仓库结构
 
@@ -81,15 +85,16 @@ common/                    三方共享的静态知识，不依赖其他任何�
   field.py                 场地静态几何、Site、legal、team_side（原 worldsense/field.py）
   rules.py                 物品常量 BLOCK / TOP、计分 construction_scores、保护法则判定（从 sim.py 拆出）
   config.py                比赛与机器人参数、TR 送料表（原 worldsense/config.py）
-  worldstate.py            WorldState：sense → strategy 的唯一接口
+  detections.py            FrameDetections、SelfInfo 等：sense → strategy 的接口
+  worldstate.py            WorldState：WorldModel → 策略的接口
 
-sense/                     视觉：图像 → WorldState。上车代码
+sense/                     视觉：图像 → 单帧检测 + 本机位姿估计。上车代码
   rig.py                   CameraRig
-  detections.py            FrameDetections、SelfInfo
+  localizer.py             本机定位：定位观测 + 里程计 → 位姿估计
   detectors/               图像前端：定位、塔位、运动物体、传递区、手持物
-  backend/                 WorldModel：定位滤波、塔位信念、补给、对手跟踪、事件推断、意图
 
-strategy/                  决策：WorldState → 高层动作。上车代码
+strategy/                  决策：检测 → WorldState → 高层动作。上车代码
+  world_model.py           WorldModel：塔位信念、补给、手持物、对手跟踪、事件推断、意图
   actions.py               38 个高层动作的编号、名称、红蓝镜像（从 pilot.py / obs.py 拆出）
   mask.py                  基于 WorldState 的动作掩码（原 pilot.valid / mask）
   obs.py                   WorldState → 观测向量（原 worldsense/obs.py）
@@ -117,7 +122,7 @@ play.py、train.py、evaluate.py   根目录入口脚本：把 simulation、sens
 tests/common、tests/sense、tests/strategy、tests/simulation
 ```
 
-`worldsense/perception.py` 在第 1 阶段删除；其中有用的部分（L2 遮挡视线、对手性能估计、目击入库下界）迁入 `simulation/frontends/surrogate.py` 或 `sense/backend/`。`sim_field.py` 原先把仓库根目录插入 `sys.path` 再 import `worldsense.field`，`camera_frame.py` 再 `from sim_field import`；改成包后统一用包内 import，去掉对 `sys.path` 的修改。`simulation/tools/sim_app.py` 等脚本改为 `python -m simulation.tools.sim_app` 运行，README 里的命令同步更新。
+`worldsense/perception.py` 在第 1 阶段删除；其中有用的部分（L2 遮挡视线、对手性能估计、目击入库下界）迁入 `simulation/frontends/surrogate.py` 或 `strategy/world_model.py`。`sim_field.py` 原先把仓库根目录插入 `sys.path` 再 import `worldsense.field`，`camera_frame.py` 再 `from sim_field import`；改成包后统一用包内 import，去掉对 `sys.path` 的修改。`simulation/tools/sim_app.py` 等脚本改为 `python -m simulation.tools.sim_app` 运行，README 里的命令同步更新。
 
 ### 5.2 依赖边界
 
@@ -129,7 +134,8 @@ tests/common、tests/sense、tests/strategy、tests/simulation
 | `simulation` | `common`、`sense`、`strategy` |
 | 根目录入口脚本 | 全部 |
 
-- `sense` 与 `strategy` 互不 import，二者之间只通过 `common.worldstate.WorldState` 交接。
+- `sense` 与 `strategy` 互不 import，二者之间只通过 `common.detections` 中的类型（`FrameDetections`、位姿估计 `Localization`、`SelfInfo`）交接。
+- `strategy` 内部再分一层：策略部分（`actions`、`mask`、`obs`、`model`）只读 `WorldState`，不直接读检测帧，也不 import `WorldModel`。
 - `sense`、`strategy` 不得 import `simulation`，因此拿不到仿真真值。
 - 加一个边界测试 `tests/test_boundaries.py`：遍历各包源码的 import，违反上表即失败。第 0 阶段只是搬家，`strategy/obs.py` 仍读 `sim.views`，暂时违规，边界测试从第 1 阶段起强制执行。
 
@@ -216,10 +222,10 @@ tests/common、tests/sense、tests/strategy、tests/simulation
   - 塔顶的类别概率：无 / 红面朝上 / 蓝面朝上 / 侧面朝上。
 - `pedestal`：中央基座上五色石的概率：无 / 红方 / 蓝方（可见时）。
 - `transfer_zones`：可见的传递区（本方 / 对方）中地块数、天空块数的概率分布、五色石是否在场。
-- `movers`：场上"地图解释不了的运动物体"的检测，不标注身份。每条含场地位置与协方差（已带入本机位姿误差）、所在平台（地面 / L1 / L2）、粗略尺寸、置信度，以及可选的"可见手持物"概率（被遮住时为空）。本方 TR、对方 TR、对方 BR 都可能出现在这里，由后端区分。
+- `movers`：场上"地图解释不了的运动物体"的检测，不标注身份。每条含场地位置与协方差（已带入本机位姿误差）、所在平台（地面 / L1 / L2）、粗略尺寸、置信度，以及可选的"可见手持物"概率（被遮住时为空）。本方 TR、对方 TR、对方 BR 都可能出现在这里，由 `WorldModel` 区分。
 - `self_holding`：云台转向本机载物位时（且该位置在相机可视范围内），识别出的本机手持地块数、是否有天空块、是否有五色石的概率；其他时候为空。
 
-### 6.4 `WorldState`（决策层唯一输入）
+### 6.4 `WorldState`（策略网络、动作掩码与执行器的唯一输入）
 
 - `t_remaining`。
 - **本机**：估计位姿（均值、协方差）、所在平台、手持物分布（地块 0/1/2、天空块有无、五色石有无）、本机性能、当前 / 上一个高层动作与结果（来自 `SelfInfo`，原样转交）；云台当前转角与注视目标；当前高层动作的状态（执行中 / 成功 / 失败 / 因前提被推翻而中断）及其目标。
@@ -231,13 +237,14 @@ tests/common、tests/sense、tests/strategy、tests/simulation
 
 决策层的观测编码、红蓝镜像、动作掩码全部从这里计算。
 
-## 7. 后端 `WorldModel`
+## 7. 本机定位（sense）与 `WorldModel`（strategy）
 
-每帧 `update(detections, self_info)`，随时可 `state()` 取 `WorldState`。
+本机定位属于视觉部分（`sense/localizer.py`）：`observe(定位观测)`、`odometry(里程计增量)`、`estimate(t)` 取位姿估计。
+`WorldModel` 属于决策部分（`strategy/world_model.py`）：`update(检测帧)`、`update_pose(位姿估计)`、`update_self(SelfInfo)`，随时可 `state()` 取 `WorldState`。
 
-### 7.1 本机定位
+### 7.1 本机定位（sense）
 
-扩展卡尔曼滤波（或粒子滤波，builder 选）：里程计增量做预测，`localization` 观测做修正；平台（地面 / L1 / L2）由执行器反馈的上下 L2 事件决定，不靠估计。输出位姿均值与协方差，供塔位投影、运动物体换算和 `WorldState` 使用。
+扩展卡尔曼滤波（或粒子滤波，builder 选）：里程计增量做预测，`localization` 观测做修正；平台（地面 / L1 / L2）由执行器反馈的上下 L2 事件决定，不靠估计。输出位姿均值与协方差，供图像前端的塔位投影、运动物体换算使用，并交给 `WorldModel` 写入 `WorldState`。阶段 1 为简化版：定位观测直接采用，两次定位之间用里程计推算。
 
 ### 7.2 塔位信念
 
@@ -290,7 +297,7 @@ tests/common、tests/sense、tests/strategy、tests/simulation
 
 ## 9. 图像前端
 
-`ImageFrontend(rig, models)`：输入一帧或多帧图像加上当前估计位姿（来自后端，形成闭环），输出 `FrameDetections`。仿真中图像来自渲染桥接，实车上来自相机驱动，接口相同。
+`ImageFrontend(rig, models)`：输入一帧或多帧图像加上当前估计位姿（来自 sense 的本机定位，闭环在视觉层内部完成），输出 `FrameDetections`。仿真中图像来自渲染桥接，实车上来自相机驱动，接口相同。
 
 - **渲染桥接**：把 2D 对局状态（塔、基座、传递区物品、双方 BR 和 TR、手持物）同步到 `sim_field.Field`，再用 `camera_frame.render_camera_frame` 按每台相机出图。需要给 `sim_field` 补上：机器人模型（对手外形**随机化**：尺寸、颜色、结构轮廓都随机，避免检测器记住某种外观）、TR、传递区内的物品、手持物（可能被遮挡）。另外加入域随机化：光照、色偏、噪声、模糊。
 - **检测器**（算法由 builder 选，约束是必须能用于实拍图像）：
@@ -306,7 +313,7 @@ tests/common、tests/sense、tests/strategy、tests/simulation
 用户已确认：
 1. **相机**：一台，装在云台上，由策略控制注视目标（见 5.3、6.1）。
 2. **信念与真值不一致**：执行器只按 `WorldState` 决定何时动手；策略随时根据最新 `WorldState` 重新判断，前提被推翻时立即重新决策（见 5.3）。
-3. **后端接口**：一开始就按带时间戳的异步观测设计。每条 `FrameDetections`、每段里程计、每个云台读数都带时刻；后端按时间积分里程计；迟到的帧在允许窗口内回放，超出窗口就丢弃。仿真里帧是同步到达的，但后端不依赖这一点。后端保持纯 Python / numpy，不依赖 pygame 和仿真。
+3. **本机定位与 `WorldModel` 的接口**：一开始就按带时间戳的异步观测设计。每条 `FrameDetections`、每段里程计、每个云台读数都带时刻；后端按时间积分里程计；迟到的帧在允许窗口内回放，超出窗口就丢弃。仿真里帧是同步到达的，但后端不依赖这一点。后端保持纯 Python / numpy，不依赖 pygame 和仿真。
 4. **人类对局数据**：目前还没有，需要收集。第 5 阶段先做对局录制：`play.py` 记录每 tick 的状态与原子动作，高层动作标签用 `actions.macro_of` 从原子动作反推。学习型意图模型先用规则基线、自博弈历史快照的对局训练，人类数据收集到后再加入。
 
 由 Claude 决定（用户可推翻）：
@@ -329,7 +336,7 @@ tests/common、tests/sense、tests/strategy、tests/simulation
 |---|---|---|
 | 0 | 仓库重组：按 5.1 搬移文件、拆出 `common/rules.py` 与 `strategy/actions.py`、`simulation/` 改为包；行为不变 | 现有全部测试（含原 `simulation/test_simulation.py`）在新位置通过；`play.py` / `train.py` / `evaluate.py` 与相机工具的命令可用，README 同步更新 |
 | 1 | `WorldState` / `FrameDetections` / `SelfInfo` / `CameraRig` 数据结构；云台与车头航向加入仿真；新增 `DISCARD_BLOCK`、`RETURN_BLOCK`、`RETURN_TOP` 三个高层动作及其仿真规则；策略增加注视目标输出头；决策时机改为 5.3 的三种触发；决策层（`obs.py`、`mask`、`Pilot` 的判断部分）改为只读 `WorldState`；删除 `Perception` 与 `sim.views`；代理前端先提供"无噪声"档位；后端先用简化版（直接采用最新观测）；`OBS_VERSION = 5` | 边界测试通过（决策层与后端拿不到 `Sim`）；镜像一致性测试通过；`train.py` 能跑通 |
-| 2 | 后端完整版：定位滤波、塔位信念、本方补给、对手跟踪、事件推断、规则意图基线 | 单元测试覆盖：塔位状态只增不减、未观测塔位的不确定性随对手可达性增长、对手放块后由事件推断更新手持物等 |
+| 2 | 定位滤波（sense）；`WorldModel` 完整版（strategy）：塔位信念、本方补给、对手跟踪、事件推断、规则意图基线 | 单元测试覆盖：塔位状态只增不减、未观测塔位的不确定性随对手可达性增长、对手放块后由事件推断更新手持物等 |
 | 3 | 代理前端噪声（手设参数）、相机几何查找表；重新训练 | 查找表与 `tower_visibility` 的误差在设定范围内；训练吞吐量下降不超过 2 倍；报告不同噪声档位下的胜率 |
 | 4 | 渲染桥接（机器人、TR、传递区物品、随机外形）；`--frontend image` 能跑完整局（检测器可以先用 HSV 等基线） | 能用图像前端对战并评估 |
 | 5 | 各检测器的训练数据生成与模型训练；学习型意图模型 | 每个检测器有离线准确率报告；学习型意图模型的 top-1 准确率高于规则基线 |

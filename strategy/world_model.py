@@ -1,5 +1,7 @@
-"""阶段 1 简化后端：把逐帧检测与本机信息融合成 WorldState。
+"""阶段 1 简化版 WorldModel：把视觉给出的检测帧、本机位姿估计与本机信息整理成 WorldState。
 
+属于决策部分：对局面的判断（塔位、补给、手持物、对手、意图）在这里形成，策略网络只读它输出的 WorldState。
+本机定位属于视觉部分（sense.localizer），这里只接收其估计结果。
 只依赖 common（与 numpy）。每个对象各自记录最近一次观测的时刻，只有不更旧的观测才覆盖。
 """
 import dataclasses
@@ -13,10 +15,8 @@ from common.field import SITES, legal
 from common.rules import (BLOCK, TOP, TOWER_STATES, construction_scores, next_batch, protected,
                           tower_state_index)
 from common.worldstate import Holding, TowerBelief, WorldState
-from sense.detections import FrameDetections, SelfInfo
-from sense.rig import CameraRig
+from common.detections import FrameDetections, Localization, SelfInfo
 
-ODOMETRY_TOLERANCE = 0.5   # s，里程计比已积分时刻早超过此值则丢弃
 VISIBLE_WINDOW = 0.25      # s，对手最近一次观测在此之内视为可见
 
 
@@ -60,14 +60,12 @@ def _expected_count(p):
 
 
 class WorldModel:
-    def __init__(self, team: int, cfg: Config, rig: CameraRig, start):
-        self.team, self.cfg, self.rig = team, cfg, rig
+    def __init__(self, team: int, cfg: Config, start):
+        self.team, self.cfg = team, cfg
         x, y, yaw = start
         self._ws = WorldState.initial(team, cfg, x, y, yaw)
         self._t = 0.0
-        # 位姿
         self._pose_t = -math.inf
-        self._odo_t1 = -math.inf
         # 手持物（计数重建）
         self._n_blocks, self._top, self._stone = 0, 0, 0
         self._holding_t = -math.inf
@@ -92,22 +90,20 @@ class WorldModel:
 
     # ---------- 本机信息 ----------
 
+    def update_pose(self, est: Localization) -> None:
+        """视觉部分给出的本机位姿估计。"""
+        if est.t >= self._pose_t:
+            me = self._ws.me
+            me.x, me.y, me.yaw = est.x, est.y, est.yaw
+            me.pose_cov = np.array(est.cov, dtype=float)
+            self._pose_t = est.t
+
     def update_self(self, info: SelfInfo) -> None:
+        """本机信息（不经视觉）：动作日志、平台、云台、性能。里程计由视觉部分的定位使用，这里不读。"""
         me = self._ws.me
         me.level, me.gimbal, me.gaze = info.level, info.gimbal, info.gaze
         me.current, me.last = info.current, info.last
         me.perf = dict(info.perf)
-        odo = info.odometry
-        if odo is not None and odo.t0 >= self._odo_t1 - ODOMETRY_TOLERANCE:
-            # 与定位部分重叠时，只积分定位时刻之后的那一段（按时间线性折算）
-            span = odo.t1 - odo.t0
-            frac = 1.0 if span <= 0 else min(1.0, max(0.0, (odo.t1 - max(odo.t0, self._pose_t)) / span))
-            if frac > 0:
-                c, s = math.cos(me.yaw), math.sin(me.yaw)
-                me.x += frac * (c * odo.dx - s * odo.dy)
-                me.y += frac * (s * odo.dx + c * odo.dy)
-                me.yaw += frac * odo.dyaw
-            self._odo_t1 = max(self._odo_t1, odo.t1)
         for rec in sorted(info.finished, key=lambda r: r.t_end):
             key = (rec.action, rec.t_start, rec.t_end)
             if key in self._seen_actions:
@@ -155,12 +151,6 @@ class WorldModel:
 
     def update(self, det: FrameDetections) -> None:
         self._advance(det.t)
-        me = self._ws.me
-        loc = det.localization
-        if loc is not None and loc.t >= max(self._pose_t, self._odo_t1):
-            me.x, me.y, me.yaw = loc.x, loc.y, loc.yaw
-            me.pose_cov = np.array(loc.cov, dtype=float)
-            self._pose_t = loc.t
         for obs in det.towers:
             i = obs.site_id
             idx = _decode_tower(obs)

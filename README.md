@@ -2,15 +2,15 @@
 
 Robocon 2027 BR 的感知与决策模块。核心思路是把"看"和"想"分开：
 
-- **视觉（sense）** 从相机图像和本机自身信息得到一个结构化的 `WorldState`：各建塔处的堆叠状态、双方位置与手持物、本方补给、对手意图、比分估计等。
-- **决策（strategy）** 只读 `WorldState`，用神经网络实时选择高层动作和云台注视目标，不读仿真真值，也不做视线判断。
+- **视觉（sense）** 负责"看"：从相机图像得到单帧检测结果（看到了哪些塔、什么颜色、运动物体在哪、传递区里有几个块），并融合里程计估计本机位姿。
+- **决策（strategy）** 负责"想"：先由 `WorldModel` 把检测序列和本机信息整理成对局面的判断 `WorldState`（各建塔处的堆叠状态、本方补给、本机与对手的位置和手持物、对手意图、比分估计等），再由神经网络根据 `WorldState` 实时选择高层动作和云台注视目标。决策部分不读仿真真值，也不做视线判断。
 - **仿真（simulation）** 目前代替真实相机和赛场。将来把仿真图像换成实拍图像，视觉和决策代码不改就能上车。
 
 完整设计见 [docs/superpowers/specs/2026-12-08-worldstate-vision-design.md](docs/superpowers/specs/2026-12-08-worldstate-vision-design.md)，阶段 0–1 的实施计划见 [docs/superpowers/plans/2026-12-08-worldstate-phase0-1.md](docs/superpowers/plans/2026-12-08-worldstate-phase0-1.md)。
 
 # 设计
 
-## 架构：双前端共用一个后端
+## 架构：双前端，视觉与决策分开
 
 ```
            ┌─ 代理前端 SurrogateFrontend（仿真真值 + 相机几何 + 噪声）─┐
@@ -18,15 +18,19 @@ Robocon 2027 BR 的感知与决策模块。核心思路是把"看"和"想"分开
            └─ 渲染 ─► 图像 ─► 图像前端 ImageFrontend ────────────────┘     （每帧）       │
 真实相机 ────────────► 图像 ─► 图像前端 ImageFrontend ─────────────────►                │
                                                                                       ▼
-本机自身信息 SelfInfo（里程计、比赛时刻、本机动作日志、性能）─────────────► 后端 WorldModel
-                                                                                      │
-                                                                                      ▼
-                                                     WorldState ─► strategy（观测 / 掩码 / 网络）与执行器
+里程计 ──────────────────────────────► 本机定位 Localizer ─► 位姿估计 ─┐        （以上为 sense）
+                                                                     ▼
+本机自身信息 SelfInfo（比赛时刻、本机动作日志、性能）──────────► WorldModel           （以下为 strategy）
+                                                                     │
+                                                                     ▼
+                                                  WorldState ─► 观测 / 掩码 / 网络与执行器
 ```
 
 - **代理前端**不出图，按相机视场和遮挡直接生成检测结果，用于几万局自博弈训练。
 - **图像前端**跑真正的检测算法（仿真渲染图或实拍图），用于视觉模型训练、综合评估和对战。它的实测误差用来校准代理前端的噪声。
-- **后端 `WorldModel`** 是上车代码：融合带时间戳的检测帧和本机信息，输出 `WorldState`。每队一套前端 + 后端，彼此独立。
+- **本机定位 `Localizer`**（`sense/localizer.py`）融合定位观测与里程计，给出本机位姿估计。图像前端把画面里的东西换算到场地坐标要用这个位姿，所以定位留在视觉部分。
+- **`WorldModel`**（`strategy/world_model.py`）融合带时间戳的检测帧、位姿估计和本机信息，形成对局面的判断 `WorldState`。策略网络、动作掩码和执行器只读 `WorldState`。
+- 视觉与决策之间只通过 `common/detections.py` 里的类型交接。每队一套前端 + 定位 + WorldModel，彼此独立；本机定位和 `WorldModel` 都是上车代码。
 
 ## 约束
 
@@ -38,12 +42,12 @@ Robocon 2027 BR 的感知与决策模块。核心思路是把"看"和"想"分开
 
 | 包 | 职责 | 只能依赖 |
 | --- | --- | --- |
-| `common` | 场地几何、规则与计分、参数、`WorldState` 数据结构 | 标准库、numpy |
-| `sense` | 检测数据结构、相机参数、后端 `WorldModel` | `common`、numpy |
-| `strategy` | 高层动作与注视目标、可行概率与掩码、观测编码、策略网络 | `common`、numpy、torch |
+| `common` | 场地几何、规则与计分、参数、视觉与决策之间的检测类型、`WorldState` 数据结构 | 标准库、numpy |
+| `sense` | 相机参数、本机定位、检测器（图像前端，阶段 4 起） | `common`、numpy |
+| `strategy` | `WorldModel`、高层动作与注视目标、可行概率与掩码、观测编码、策略网络 | `common`、numpy、torch |
 | `simulation` | 比赛仿真、前端、执行器、对局循环、界面、相机仿真工具 | 全部 |
 
-`tests/test_boundaries.py` 解析 import 语句守住这张表。
+`tests/test_boundaries.py` 解析 import 语句守住这张表，并检查 strategy 内部的策略部分（动作、掩码、观测、网络）只读 `WorldState`，不直接读检测帧。
 
 ## 决策时机、前提失效与云台
 
@@ -86,7 +90,7 @@ Robocon 2027 BR 的感知与决策模块。核心思路是把"看"和"想"分开
 | --- | --- | --- |
 | 0 | 仓库重组为 `common` / `sense` / `strategy` / `simulation`，行为不变 | ✅ 完成 |
 | 1 | 数据结构；云台；丢弃 / 还料动作；注视目标输出头；三种决策触发；决策层只读 `WorldState`，删除旧 `Perception`；无噪声代理前端；简化版后端（直接采用最新观测）；`OBS_VERSION = 5` | ✅ 完成（独立车头航向推迟到阶段 2） |
-| 2 | 后端完整版：定位滤波、塔位信念（随对手可达性增长的不确定性）、本方补给、对手跟踪、事件推断、规则意图基线 | 待开始 |
+| 2 | 定位滤波（sense）；`WorldModel` 完整版（strategy）：塔位信念（随对手可达性增长的不确定性）、本方补给、对手跟踪、事件推断、规则意图基线 | 待开始 |
 | 3 | 代理前端噪声（手设参数）、相机几何查找表；重新训练；吞吐量下降不超过 2 倍 | 待开始 |
 | 4 | 渲染桥接（机器人、TR、传递区物品、随机外形）；`--frontend image` 能跑完整局 | 待开始 |
 | 5 | 检测器训练数据与模型；学习型意图模型（GRU / Transformer） | 待开始 |
@@ -96,7 +100,7 @@ Robocon 2027 BR 的感知与决策模块。核心思路是把"看"和"想"分开
 
 - 189 个测试全部通过。
 - 训练吞吐量约为阶段 0 的 1/3（tick / s），每局决策次数约为阶段 0 的 2 倍，详见下文"训练与评估"。
-- 后端还是简化版：塔位、基座、对手取最近一次观测，离开视野后保持最后观测值；对手意图恒为均匀分布，对手性能为标称值。
+- 定位和 `WorldModel` 还是简化版：定位观测直接采用；塔位、基座、对手取最近一次观测，离开视野后保持最后观测值；对手意图恒为均匀分布，对手性能为标称值。
 
 阶段 1 遗留、并入阶段 2 的事项（详见设计文档第 12 节）：
 
@@ -105,7 +109,7 @@ Robocon 2027 BR 的感知与决策模块。核心思路是把"看"和"想"分开
 - 旧 `Perception` 的对手性能估计、意图线索、已目击送达数下界尚未迁移；
 - `return_time` 未按性能系数缩放；
 - 若干缺失的测试（丢弃 / 还料对手持与补给的影响、周期决策下的动作超时等）；
-- 阶段 3 之前压缩每 tick 的后端开销，并在吞吐量基准中把决策周期开销与前端开销分开。
+- 阶段 3 之前压缩每 tick 的 `WorldModel` 开销，并在吞吐量基准中把决策周期开销与前端开销分开。
 
 # Demo：仿真对战与神经网络决策
 
@@ -217,17 +221,17 @@ python play.py --red l2 --blue l2 --speed 2                                  # �
 - 规则按 V3 简化：10 座建塔处（每队 2 座专属、2 座 L1 公共、4 座 L2 公共）、塔基/中段/塔顶计分、翻转夺塔、保护法则与五色石（250 分）；不模拟犯规；动作失败（含放弃、退回）有简化的失败尝试模型。
 - TR 不建模，只按固定周期、固定顺序往传递区送地块和天空块。
 - BR 有体积、互相挡路。相机装在云台上（参数见 `sense/rig.py`），朝向由策略给出的注视目标决定，视线与高出 L1 0.30 m 的 L2 平台相交时会被挡住。塔位以固定的检测点计算视线。
-- 每队每个仿真 tick 由无噪声代理前端按相机视场生成检测帧，`sense/backend/world_model.py` 融合成 WorldState：塔位、基座、对手取最近一次观测，离开视野后保持最后观测值；本方补给按 TR 送料表复现，看到传递区时校正。阶段 1 对手意图恒为均匀分布，性能为标称值、置信度为 0。神经网络的观测与动作掩码都只来自 WorldState；规则基线用仿真真值做决策。
+- 每队每个仿真 tick 由无噪声代理前端按相机视场生成检测帧，`sense/localizer.py` 给出本机位姿，`strategy/world_model.py` 融合成 WorldState：塔位、基座、对手取最近一次观测，离开视野后保持最后观测值；本方补给按 TR 送料表复现，看到传递区时校正。阶段 1 对手意图恒为均匀分布，性能为标称值、置信度为 0。神经网络的观测与动作掩码都只来自 WorldState；规则基线用仿真真值做决策。
 - 机器人速度、取放耗时、TR 周期等参数都在 `common/config.py`，可按实车数据修改后重新训练。
 
 ## 代码结构
 
 | 路径 | 内容 |
 | --- | --- |
-| `common/` | 三方共享的静态知识：`config.py` 机器人与比赛参数、`field.py` 场地几何与建塔处、`field_layout.py` 塔位编号与坐标、`rules.py` 计分、保护法则与塔的 15 个状态、`worldstate.py` WorldState 数据结构（`tests/test_boundaries.py` 检查包依赖边界） |
-| `sense/` | 感知（只依赖 `common`）：`detections.py` 单帧检测数据结构、`rig.py` 云台相机参数、`backend/world_model.py` 阶段 1 简化后端（检测帧 + 本机信息 → WorldState） |
-| `strategy/` | 决策（只依赖 `common` 与 torch）：`actions.py` 高层动作 / 注视目标编号与红蓝镜像、`mask.py` 可行概率与掩码、`obs.py` WorldState 观测编码（红蓝镜像共用一个网络）、`model.py` 双输出头策略 / 价值网络 |
-| `simulation/arena/` | 2D 比赛仿真：`sim.py` 比赛仿真（原子动作、计分、保护法则、TR 送料）、`match.py` 对局（每队一个 Seat：代理前端 + WorldModel + Pilot，动作结束 / 前提失效 / 每秒周期三种决策触发）、`pilot.py` 高层动作执行器（寻路、避让、云台）、`baselines.py` 规则基线策略 |
+| `common/` | 三方共享的静态知识：`config.py` 机器人与比赛参数、`field.py` 场地几何与建塔处、`field_layout.py` 塔位编号与坐标、`rules.py` 计分、保护法则与塔的 15 个状态、`detections.py` 单帧检测与本机信息（视觉 → 决策的接口）、`worldstate.py` WorldState 数据结构（`tests/test_boundaries.py` 检查包依赖边界） |
+| `sense/` | 视觉（只依赖 `common`）：`rig.py` 云台相机参数、`localizer.py` 本机定位（定位观测 + 里程计 → 位姿估计） |
+| `strategy/` | 决策（只依赖 `common` 与 torch）：`world_model.py` 阶段 1 简化版 WorldModel（检测帧 + 位姿估计 + 本机信息 → WorldState）、`actions.py` 高层动作 / 注视目标编号与红蓝镜像、`mask.py` 可行概率与掩码、`obs.py` WorldState 观测编码（红蓝镜像共用一个网络）、`model.py` 双输出头策略 / 价值网络 |
+| `simulation/arena/` | 2D 比赛仿真：`sim.py` 比赛仿真（原子动作、计分、保护法则、TR 送料）、`match.py` 对局（每队一个 Seat：代理前端 + 本机定位 + WorldModel + Pilot，动作结束 / 前提失效 / 每秒周期三种决策触发）、`pilot.py` 高层动作执行器（寻路、避让、云台）、`baselines.py` 规则基线策略 |
 | `simulation/ui.py`、`play.py` | pygame 对战界面 |
 | `simulation/scene/`、`simulation/tools/` | 相机视场仿真（3D 场景与交互、扫描工具），见 `simulation/README.md` |
 | `train.py`、`evaluate.py` | 训练与批量评估 |

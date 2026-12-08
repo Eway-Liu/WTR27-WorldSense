@@ -1,4 +1,4 @@
-"""决策层的对局循环：每队一个 Seat（代理前端 + 车体自信息 + WorldModel + Pilot），策略随时可以重新决策。
+"""决策层的对局循环：每队一个 Seat（代理前端 + 本机定位 + 车体自信息 + WorldModel + Pilot），策略随时可以重新决策。
 
 策略协议：
 - WorldState 策略：policy(ws) -> Decision（已是真实编号，蓝方镜像由策略自己换算）。
@@ -9,7 +9,8 @@ import math
 
 from common.config import Config
 from common.field import BLUE, RED, START, team_side
-from sense.backend.world_model import WorldModel
+from sense.localizer import Localizer
+from strategy.world_model import WorldModel
 from strategy.actions import GAZE_AUTO, Decision
 from strategy.mask import premise_failed
 
@@ -20,7 +21,8 @@ from .sim import Sim
 
 
 class Seat:
-    """一队的感知与执行：每个 tick 由仿真生成检测帧与 SelfInfo 喂给 WorldModel，Pilot 按 WorldState 执行。"""
+    """一队的感知、判断与执行：每个 tick 由仿真生成检测帧与 SelfInfo；视觉部分（前端 + Localizer）
+    给出检测与本机位姿，决策部分的 WorldModel 整理成 WorldState，Pilot 按 WorldState 执行。"""
 
     def __init__(self, team, cfg, rig, seed=None):
         self.team, self.cfg = team, cfg
@@ -28,20 +30,26 @@ class Seat:
         self.frontend = SurrogateFrontend(rig)
         self.self_info = SelfInfoSource()
         yaw = math.atan2(-team_side(team), 0.0)  # 开局面向场地中线
-        self.world = WorldModel(team, cfg, rig, (*START[team], yaw))
+        start = (*START[team], yaw)
+        self.localizer = Localizer(start)
+        self.world = WorldModel(team, cfg, start)
         self.ws = self.world.state()
         self.last_decision = -math.inf
         self.uses_truth = False  # 真值策略：只在动作结束或真值前提失效时重新决策
 
     def sense(self, sim):
-        """本 tick 的检测帧先于 SelfInfo 喂给 WorldModel，返回最新 WorldState。"""
+        """本 tick 的检测帧先于 SelfInfo 处理，返回最新 WorldState。"""
         for frame in self.frontend.observe(sim, self.team):
+            self.localizer.observe(frame.localization)
             self.world.update(frame)
         return self._update_self(sim)
 
     def _update_self(self, sim):
         st = self.pilot.status
-        self.world.update_self(self.self_info.make(sim, self.team, st.current, st.last, self.pilot.gaze))
+        info = self.self_info.make(sim, self.team, st.current, st.last, self.pilot.gaze)
+        self.localizer.odometry(info.odometry)
+        self.world.update_pose(self.localizer.estimate(info.t))
+        self.world.update_self(info)
         self.ws = self.world.state()
         return self.ws
 

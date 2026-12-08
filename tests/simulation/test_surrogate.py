@@ -135,7 +135,7 @@ def test_odometry_in_body_frame():
 def test_pick_record_survives_transfer_leaving_view():
     """拿取完成前一帧传递区在视野内，完成后离开视野：库存仍应扣 1（t_end 对齐效果可见的帧）。"""
     from common.config import Config
-    from sense.backend.world_model import WorldModel
+    from strategy.world_model import WorldModel
     from simulation.arena.pilot import stands
     sim = ready_at(RED)
     sim.transfer[RED][BLOCK] = 2
@@ -145,7 +145,7 @@ def test_pick_record_survives_transfer_leaving_view():
     r.x, r.y, r.level = x, y, lv
     aim(sim, RED, TRANSFER[RED])
     front, src = SurrogateFrontend(CameraRig()), SelfInfoSource()
-    wm = WorldModel(RED, Config(), CameraRig(), (r.x, r.y, 0.0))
+    wm = WorldModel(RED, Config(), (r.x, r.y, 0.0))
     det = front.observe(sim, RED)[0]
     assert any(t.owner == RED for t in det.transfers)
     wm.update(det)
