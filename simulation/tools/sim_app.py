@@ -1,8 +1,8 @@
 """相机视场仿真器（pygame 交互 + 无头截图）。
 
-    python sim_app.py
-    python sim_app.py --cameras 4 --shot out.png --view 3200,160,28
-    python sim_app.py --towers "all=,3=RB/r,7=R"     # 指定塔的状态
+    python -m simulation.tools.sim_app
+    python -m simulation.tools.sim_app --cameras 4 --shot out.png --view 3200,160,28
+    python -m simulation.tools.sim_app --towers "all=,3=RB/r,7=R"     # 指定塔的状态
 """
 
 from __future__ import annotations

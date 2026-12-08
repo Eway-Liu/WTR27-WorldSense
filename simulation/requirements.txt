@@ -1,6 +1,6 @@
 # 相机视场仿真器依赖，与仓库根目录 environment.txt 的版本一致（Python 3.12）
 # 安装：pip install -r requirements.txt（或在仓库根目录 pip install -r environment.txt）
-# 说明：matplotlib 只在 coverage_sweep.py 出图时用；pygame 用于交互界面
+# 说明：matplotlib 只在 simulation/tools/coverage_sweep.py 出图时用；pygame 用于交互界面
 numpy==2.5.4
 pygame==2.6.1
 matplotlib==3.10.9
