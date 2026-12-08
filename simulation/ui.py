@@ -14,7 +14,7 @@ from common.rules import BLOCK, TOP
 from strategy.actions import WAIT
 
 from .arena.match import Agent
-from .arena.pilot import macro_of, primitive
+from .arena.pilot import primitive
 from .arena.sim import Command, Sim
 from .fonts import font_path
 
@@ -153,11 +153,6 @@ class Game:
                     c.decide(self.sim)
             self.sim.step({c.team: c.command(self.sim, self.held) if isinstance(c, Human)
                            else c.command(self.sim) for c in self.ctrl})
-            for c in self.ctrl:  # 人工一方没有高层动作：只有正在做原子动作时，对方才看得到意图
-                if isinstance(c, Human):
-                    r = self.sim.robots[c.team]
-                    m = macro_of(r.action) if r.action else None
-                    self.sim.macro[c.team] = None if m is None else (m, self.sim.t - (r.total - r.left))
 
     # ---------- 绘制 ----------
 
@@ -238,7 +233,7 @@ class Game:
 
     def _target(self, c):
         """画出 AI 当前高层动作的目标。"""
-        m = c.pilot.macro
+        m = None if c.pilot is None else c.pilot.macro  # 第一个 tick 之前 Agent 还没有 Seat
         if m is None or m == WAIT:
             return "等待"
         a = primitive(m)

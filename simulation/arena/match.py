@@ -1,63 +1,169 @@
-"""决策层的对局循环：策略在上一个高层动作结束时做下一次决策。"""
-from common.config import Config
-from common.field import BLUE, RED
+"""决策层的对局循环：每队一个 Seat（代理前端 + 车体自信息 + WorldModel + Pilot），策略随时可以重新决策。
 
-from .pilot import Pilot
+策略协议：
+- WorldState 策略：policy(ws) -> Decision（已是真实编号，蓝方镜像由策略自己换算）。
+- 真值策略（规则基线）：带属性 uses_truth = True，policy(sim, team) -> 高层动作编号，
+  包装为 Decision(m, GAZE_AUTO)。
+"""
+import math
+
+from common.config import Config
+from common.field import BLUE, RED, START, team_side
+from sense.backend.world_model import WorldModel
+from strategy.actions import GAZE_AUTO, Decision
+from strategy.mask import premise_failed
+
+from ..frontends.self_info import SelfInfoSource
+from ..frontends.surrogate import SurrogateFrontend
+from .pilot import Pilot, truth_valid
 from .sim import Sim
 
 
+class Seat:
+    """一队的感知与执行：每个 tick 由仿真生成检测帧与 SelfInfo 喂给 WorldModel，Pilot 按 WorldState 执行。"""
+
+    def __init__(self, team, cfg, rig, seed=None):
+        self.team, self.cfg = team, cfg
+        self.pilot = Pilot(team, seed)
+        self.frontend = SurrogateFrontend(rig)
+        self.self_info = SelfInfoSource()
+        yaw = math.atan2(-team_side(team), 0.0)  # 开局面向场地中线
+        self.world = WorldModel(team, cfg, rig, (*START[team], yaw))
+        self.ws = self.world.state()
+        self.last_decision = -math.inf
+        self.uses_truth = False  # 真值策略：只在动作结束或真值前提失效时重新决策
+
+    def sense(self, sim):
+        """本 tick 的检测帧先于 SelfInfo 喂给 WorldModel，返回最新 WorldState。"""
+        for frame in self.frontend.observe(sim, self.team):
+            self.world.update(frame)
+        return self._update_self(sim)
+
+    def _update_self(self, sim):
+        st = self.pilot.status
+        self.world.update_self(self.self_info.make(sim, self.team, st.current, st.last, self.pilot.gaze))
+        self.ws = self.world.state()
+        return self.ws
+
+    def needs_decision(self, sim, ws):
+        """需要重新决策的原因："ended" / "premise" / "period"，不需要则 None。
+
+        机器人正在执行原子动作（或原子动作刚结束、Pilot 还没读到结果）时一律返回 None，
+        所以中断不会发生在原子动作中途。前提失效时先 pilot.abort，并把中断状态同步进 WorldState。
+        真值策略只看动作结束与真值前提，不做周期决策：否则 WorldState 还没确认的真值选择会反复中断重来。
+        """
+        p = self.pilot
+        if sim.robots[self.team].action is not None:
+            return None
+        if p.idle:
+            return "ended"
+        if p.fired:
+            return None
+        if self.uses_truth:
+            failed = not truth_valid(sim, self.team, p.macro)
+        else:
+            failed = premise_failed(ws, p.macro, self.cfg)
+        if failed:
+            p.abort(sim)
+            self._update_self(sim)
+            return "premise"
+        if not self.uses_truth and sim.t - self.last_decision >= self.cfg.decision_period - 1e-9:
+            return "period"
+        return None
+
+    def assign(self, sim, decision):
+        self.pilot.set(sim, decision)
+        self.last_decision = sim.t
+
+
 class Match:
-    def __init__(self, cfg=None, seed=None, perf=(1.0, 1.0)):
-        self.sim = Sim(cfg or Config(), seed, perf)
-        self.pilots = [Pilot(t, None if seed is None else seed * 2 + t) for t in (RED, BLUE)]
+    """对局循环：pending() 列出需要决策的队伍，assign() 下达 Decision，run() 推进到下一次需要决策。
+
+    规则基线一方需把 seats[team].uses_truth 设为 True，并自行调用 policy(sim, team)。
+    """
+
+    def __init__(self, cfg=None, seed=None, perf=(1.0, 1.0), rig=None):
+        self.sim = Sim(cfg or Config(), seed, perf, rig)
+        self.seats = [Seat(t, self.sim.cfg, self.sim.rig, None if seed is None else seed * 2 + t)
+                      for t in (RED, BLUE)]
+        for seat in self.seats:
+            seat.sense(self.sim)
+        self._tick, self._todo = None, set()
 
     def pending(self):
-        """需要做决策的队伍。"""
-        if self.sim.done:
+        """需要做决策的队伍（每个 tick 只判定一次，前提失效时的中断在这里发生）。"""
+        sim = self.sim
+        if sim.done:
             return []
-        return [t for t in (RED, BLUE)
-                if self.pilots[t].idle and self.sim.robots[t].action is None]
+        if self._tick != sim.tick:
+            self._tick = sim.tick
+            self._todo = {t for t, seat in enumerate(self.seats) if seat.needs_decision(sim, seat.ws)}
+        return sorted(self._todo)
 
-    def assign(self, team, macro):
-        self.pilots[team].set(self.sim, macro)
+    def world_state(self, team):
+        return self.seats[team].world.state()
+
+    def assign(self, team, decision):
+        self.seats[team].assign(self.sim, decision)
+        self._todo.discard(team)
 
     def run(self):
-        """推进到有队伍需要决策或比赛结束。"""
+        """推进到有队伍需要决策或比赛结束。每 tick：各队 pilot.command -> sim.step -> 各队感知。"""
         sim = self.sim
         while not sim.done and not self.pending():
-            sim.step({t: self.pilots[t].command(sim) for t in (RED, BLUE)})
+            sim.step({s.team: s.pilot.command(sim, s.ws) for s in self.seats})
+            for seat in self.seats:
+                seat.sense(sim)
 
 
 class Agent:
-    """策略 + 执行器：每个 tick 给出一台 BR 的 Command。"""
+    """策略 + Seat：每个 tick 给出一台 BR 的 Command，内部完成感知。"""
 
-    def __init__(self, team, policy, seed=None):
-        self.team, self.policy = team, policy
-        self.pilot = Pilot(team, seed)
+    def __init__(self, team, policy, seed=None, rig=None):
+        self.team, self.policy, self.seed, self.rig = team, policy, seed, rig
+        self.seat, self.sim, self.tick = None, None, None
         self.next = None
 
+    @property
+    def pilot(self):
+        return None if self.seat is None else self.seat.pilot
+
+    def _sync(self, sim):
+        """换了一局就新建 Seat；每个 tick 感知一次。"""
+        if sim is not self.sim:
+            self.sim, self.tick = sim, None
+            self.seat = Seat(self.team, sim.cfg, self.rig or sim.rig, self.seed)
+            self.seat.uses_truth = getattr(self.policy, "uses_truth", False)
+        if self.tick != sim.tick:
+            self.tick = sim.tick
+            self.seat.sense(sim)
+        return self.seat
+
     def decide(self, sim):
-        """需要决策时先选好下一个高层动作，但不下达。
+        """需要决策时先选好下一个 Decision，但不下达。
 
         每个 tick 先对所有 Agent 调 decide()，再调 command()：同一 tick 决策的双方
         互相看不到对方刚选的动作。
         """
-        if self.pilot.idle and sim.robots[self.team].action is None:
-            self.next = self.policy(sim, self.team)
+        seat = self._sync(sim)
+        if seat.needs_decision(sim, seat.ws):
+            self.next = (Decision(self.policy(sim, self.team), GAZE_AUTO) if seat.uses_truth
+                         else self.policy(seat.ws))
 
     def command(self, sim):
+        seat = self._sync(sim)
         if self.next is not None:
-            self.pilot.set(sim, self.next)
+            seat.assign(sim, self.next)
             self.next = None
-        return self.pilot.command(sim)
+        return seat.pilot.command(sim, seat.ws)
 
 
-def play(policies, cfg=None, seed=None, perf=(1.0, 1.0)):
-    """policies: [红方策略, 蓝方策略]，各为 f(sim, team) -> 高层动作。
+def play(policies, cfg=None, seed=None, perf=(1.0, 1.0), rig=None):
+    """policies: [红方策略, 蓝方策略]，协议见模块说明。
 
     perf 为两队的性能系数，各为一个数或 {参数名: 系数}（见 config.perf_factors）。返回终局 Sim。
     """
-    sim = Sim(cfg or Config(), seed, perf)
+    sim = Sim(cfg or Config(), seed, perf, rig)
     agents = [Agent(t, policies[t], None if seed is None else seed * 2 + t) for t in (RED, BLUE)]
     while not sim.done:
         for a in agents:

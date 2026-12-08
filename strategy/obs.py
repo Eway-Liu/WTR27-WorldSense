@@ -8,7 +8,7 @@ import numpy as np
 from common.config import PERF_KEYS
 from common.field import BLUE, SITES, team_side
 from common.rules import BLOCK, TOP, construction_scores
-from simulation.arena.pilot import macro_of, mask  # 临时：违反层边界，任务 11 修复
+from simulation.arena.pilot import macro_of, truth_valid  # 临时：违反层边界，任务 11 修复
 from strategy.actions import MACRO_TIMEOUT, MIRROR, N_MACROS, N_SITES, PLACE_BLOCK, to_real  # noqa: F401
 
 N_KINDS = 11                             # 高层动作的类别数（三类放置/翻转不分建塔处）
@@ -31,7 +31,7 @@ _REAL = tuple(tuple(to_real(t, m) for m in range(N_MACROS)) for t in (0, 1))
 
 
 def encode_mask(sim, team):
-    real = mask(sim, team, sim.views[team])
+    real = [truth_valid(sim, team, m) for m in range(N_MACROS)]  # 临时：真值掩码，任务 11 改用 WorldState
     return np.array([real[i] for i in _REAL[team]], dtype=bool)
 
 

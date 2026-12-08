@@ -26,8 +26,6 @@ from common.rules import BLOCK, TOP, construction_scores, next_batch, protected 
 
 from sense.rig import CameraRig
 
-from .perception import Perception
-
 
 @dataclass
 class Command:
@@ -74,7 +72,6 @@ class Sim:
         self.robots = [Robot(t, *START[t], action=("arrive",), left=arrive[t], total=arrive[t],
                              heading=(0.0, -float(team_side(t))))  # 面向场地中线
                        for t in (RED, BLUE)]
-        self.views = [Perception(c) for _ in (RED, BLUE)]
         self.transfer = [{BLOCK: 0, TOP: 0} for _ in range(2)]
         self.delivered = [{BLOCK: 0, TOP: 0} for _ in range(2)]
         self.next_delivery = [c.tr_first_delivery] * 2
@@ -84,9 +81,6 @@ class Sim:
         self.stone_ready = [False, False]  # 五色石在传递区等待交接
         self.pedestal = None               # 把五色石放上中央基座的队伍
         self.events = []                   # (t, team, action, success)
-        # 决策层的状态，由 Pilot 填写
-        self.macro = [None, None]          # 正在执行的高层动作 (编号, 开始时刻)
-        self.last_macro = [None, None]     # 上一个高层动作 (编号, 是否成功, 开始时刻)
 
     @property
     def t(self):
@@ -360,5 +354,3 @@ class Sim:
             self._move(r, cmd.move)
         self.tick += 1
         self._tr()
-        for team, view in enumerate(self.views):
-            view.update(self, team)

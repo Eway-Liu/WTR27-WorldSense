@@ -60,8 +60,8 @@ def macro_of(a):
     return None
 
 
-def valid(sim, team, m, view=None, *, check_target=True):
-    """高层动作当前是否有意义（不要求机器人已到位）。"""
+def truth_valid(sim, team, m):
+    """按仿真真值判断高层动作当前是否有意义（不要求机器人已到位）。只供规则基线使用。"""
     r, c = sim.robots[team], sim.cfg
     room = len(r.items) < c.carry_limit and not r.stone
     if m == WAIT:
@@ -78,22 +78,16 @@ def valid(sim, team, m, view=None, *, check_target=True):
     if m == PICK_STONE:
         return sim.stone_ready[team] and not r.items and not r.stone
     if m == PLACE_STONE:
-        pedestal = sim.pedestal if view is None else view.pedestal
-        return r.stone and (not check_target or pedestal is None)
+        return r.stone and sim.pedestal is None
     kind, i = divmod(m - PLACE_BLOCK, N_SITES)
-    site = SITES[i]
-    if site.owner == 1 - team:
+    if SITES[i].owner == 1 - team:
         return False
-    tw = (sim.towers if view is None else view.towers)[i]
+    tw = sim.towers[i]
     if kind == 0:
-        return BLOCK in r.items and (not check_target or (len(tw.blocks) < 2 and tw.top is None))
+        return BLOCK in r.items and len(tw.blocks) < 2 and tw.top is None
     if kind == 1:
-        return TOP in r.items and (not check_target or (len(tw.blocks) == 2 and tw.top is None))
-    return room and (not check_target or tw.top == 1 - team)
-
-
-def mask(sim, team, view=None):
-    return [valid(sim, team, m, view) for m in range(N_MACROS)]
+        return TOP in r.items and len(tw.blocks) == 2 and tw.top is None
+    return room and tw.top == 1 - team
 
 
 # ---------- 导航 ----------
@@ -233,7 +227,6 @@ class Pilot:
             self._end(sim, False, "aborted")  # 先结束旧动作，状态里记的是旧注视目标
         self.gaze = decision.gaze
         self.macro, self.t0 = m, sim.t
-        sim.macro[self.team] = (m, sim.t)
         self.fired = False
         self.route = None
         self.stuck = 0
@@ -247,9 +240,7 @@ class Pilot:
             self._end(sim, False, "aborted")
 
     def _end(self, sim, ok, status=None):
-        sim.macro[self.team] = None
         self.route = None
-        sim.last_macro[self.team] = (self.macro, ok, self.t0)
         self._last = MacroStatus(self.macro, self.gaze, status or ("ok" if ok else "failed"), self.t0, sim.t)
         self.macro, self.result = None, ok
 

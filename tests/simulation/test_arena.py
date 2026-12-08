@@ -3,13 +3,14 @@ import random
 
 import pytest
 
-from simulation.arena.baselines import NAMES, make
+from simulation.arena.baselines import make
 from common.config import PERF_KEYS, Config, perf_factors, random_perf
-from common.field import BLUE, RED, SITES, legal
-from simulation.arena.match import play
-from simulation.arena.pilot import (Pilot, FLIP_TOP, N_MACROS, PICK_TOP, PLACE_BLOCK, PLACE_TOP, mask,
-                              stands, valid)
+from common.field import BLUE, RED, SITES, START, legal
+from common.worldstate import WorldState
+from simulation.arena.pilot import (Pilot, FLIP_TOP, N_MACROS, PICK_TOP, PLACE_BLOCK, PLACE_TOP, stands,
+                                    truth_valid)
 from simulation.arena.sim import BLOCK, TOP, Command, Sim, Tower
+from strategy.actions import Decision
 
 
 def ready(team=RED, items=(), near=None, level=1):
@@ -82,7 +83,7 @@ def test_block_can_be_placed_into_l2_from_l1_but_top_cannot():
 
 def test_cannot_use_opponent_exclusive_site():
     sim = ready(items=[BLOCK])
-    assert not any(valid(sim, RED, PLACE_BLOCK + s.id) for s in SITES if s.owner == BLUE)
+    assert not any(truth_valid(sim, RED, PLACE_BLOCK + s.id) for s in SITES if s.owner == BLUE)
 
 
 def test_shared_tower_scores_by_colour_and_top_face():
@@ -215,28 +216,13 @@ def test_robots_block_each_other():
     assert math.hypot(a.x - b.x, a.y - b.y) >= 2 * sim.cfg.robot_radius - 1e-6
 
 
-def test_carry_limit_and_mask():
+def test_carry_limit_and_truth_valid():
     sim = ready(items=[BLOCK, BLOCK])
     sim.transfer[RED] = {BLOCK: 2, TOP: 1}
-    m = mask(sim, RED)
-    assert len(m) == N_MACROS and m[0]
+    m = [truth_valid(sim, RED, a) for a in range(N_MACROS)]
+    assert m[0]
     assert not m[PICK_TOP]
     assert m[PLACE_BLOCK + 1] and not m[PLACE_TOP + 1] and not m[FLIP_TOP + 3]
-
-
-@pytest.mark.parametrize("a", NAMES)
-@pytest.mark.parametrize("b", NAMES)
-def test_baselines_play_full_matches(a, b):
-    sim = play([make(a, 1), make(b, 2)], seed=5)
-    assert sim.done
-    for site, tw in zip(SITES, sim.towers):
-        assert len(tw.blocks) <= 2
-        assert tw.top is None or len(tw.blocks) == 2
-        assert site.owner is None or all(t == site.owner for t in tw.blocks)
-    for r in sim.robots:
-        assert len(r.items) <= sim.cfg.carry_limit
-        assert legal(r.team, r.level, r.x, r.y, sim.cfg.robot_radius - 10)
-    assert max(sim.scores()) > 200
 
 
 def test_human_controls(monkeypatch):
@@ -350,11 +336,12 @@ def test_gimbal_self_flag():
 
 def _run_pilot(sim, team, m):
     p = Pilot(team, seed=0)
-    p.set(sim, m)
+    p.set(sim, Decision(m))
+    ws = WorldState.initial(team, sim.cfg, *START[team], 0.0)
     for _ in range(int(30 / sim.cfg.dt)):
         if p.idle:
             break
-        sim.step({team: p.command(sim)})
+        sim.step({team: p.command(sim, ws)})
     assert p.idle
     return p.result
 

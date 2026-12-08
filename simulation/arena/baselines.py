@@ -1,6 +1,7 @@
 """手写规则策略：训练时的对手池成员，也是评估神经网络的基准。
 
-每个策略是 f(sim, team) -> 高层动作编号。
+每个策略是 f(sim, team) -> 高层动作编号，直接读仿真真值，带属性 uses_truth = True
+（对局循环据此把它包装成 Decision(m, GAZE_AUTO)，并按真值判断动作前提是否失效）。
 """
 import math
 import random
@@ -10,7 +11,7 @@ from common.rules import BLOCK, TOP
 from strategy.actions import (DISCARD_BLOCK, FLIP_TOP, PICK_BLOCK, PICK_STONE, PICK_TOP, PLACE_BLOCK,
                               PLACE_STONE, PLACE_TOP, WAIT)
 
-from .pilot import valid
+from .pilot import truth_valid
 
 
 def _order(team, style):
@@ -29,11 +30,13 @@ class Greedy:
     style: "home" 先建专属区；"l2" 先抢 L2；"flipper" 在 "l2" 基础上见到对方塔顶就翻。
     """
 
+    uses_truth = True
+
     def __init__(self, style="home"):
         self.style = style
 
     def __call__(self, sim, team):
-        ok = lambda m: valid(sim, team, m)
+        ok = lambda m: truth_valid(sim, team, m)
         r = sim.robots[team]
         order = _order(team, self.style)
         if ok(PLACE_STONE):
@@ -70,9 +73,11 @@ class Planner:
     会翻转对方塔顶、抢公共区解锁五色石，终局阶段自然转向封顶和翻转这类高分动作。
     """
 
+    uses_truth = True
+
     def __call__(self, sim, team):
         c, r = sim.cfg, sim.robots[team]
-        ok = lambda m: valid(sim, team, m)
+        ok = lambda m: truth_valid(sim, team, m)
         if ok(PLACE_STONE):
             return PLACE_STONE
         if ok(PICK_STONE):
@@ -150,11 +155,13 @@ class Planner:
 
 
 class Random:
+    uses_truth = True
+
     def __init__(self, seed=None):
         self.rng = random.Random(seed)
 
     def __call__(self, sim, team):
-        return self.rng.choice([m for m in range(DISCARD_BLOCK) if valid(sim, team, m)])
+        return self.rng.choice([m for m in range(DISCARD_BLOCK) if truth_valid(sim, team, m)])
 
 
 def make(name, seed=None):

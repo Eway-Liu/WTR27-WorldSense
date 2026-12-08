@@ -137,7 +137,7 @@ pytest
 | `common/` | 三方共享的静态知识：`config.py` 机器人与比赛参数、`field.py` 场地几何与建塔处、`field_layout.py` 塔位编号与坐标、`rules.py` 计分与保护法则 |
 | `sense/` | 视觉包（图像到场上状态），目前为空，尚未实现 |
 | `strategy/` | 决策：`actions.py` 高层动作编号与红蓝镜像、`obs.py` 部分观测向量编码（红蓝镜像共用一个网络）、`model.py` 策略 / 价值网络 |
-| `simulation/arena/` | 2D 比赛仿真：`sim.py` 比赛仿真（原子动作、计分、保护法则、TR 送料）、`match.py` 对局、`pilot.py` 35 个高层动作及其执行器（寻路、避让）、`baselines.py` 规则基线策略、`perception.py` 相机视野、遮挡、每队的塔位记忆和对手跟踪 |
+| `simulation/arena/` | 2D 比赛仿真：`sim.py` 比赛仿真（原子动作、计分、保护法则、TR 送料）、`match.py` 对局（每队一个 Seat：代理前端 + WorldModel + Pilot，动作结束 / 前提失效 / 每秒周期三种决策触发）、`pilot.py` 高层动作执行器（寻路、避让、云台）、`baselines.py` 规则基线策略 |
 | `simulation/ui.py`、`play.py` | pygame 对战界面 |
 | `simulation/scene/`、`simulation/tools/` | 相机视场仿真（3D 场景与交互、扫描工具），见 `simulation/README.md` |
 | `train.py`、`evaluate.py` | 训练与批量评估 |

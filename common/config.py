@@ -71,6 +71,5 @@ class Config:
     top_points: tuple = (40, 80)
     stone_points: int = 250
 
-    # 感知：相机相对所在平台的高度、塔位与基座记忆的置信度半衰期
-    camera_height: float = 250.0  # mm
+    # 感知：塔位与基座记忆的置信度半衰期
     observation_half_life: float = 15.0
