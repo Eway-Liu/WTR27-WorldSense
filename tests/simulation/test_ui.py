@@ -76,3 +76,70 @@ def test_ai_intent_shows_macro_and_gaze_names(monkeypatch):
         assert game._target(game.ctrl[1]) == "PICK_BLOCK  注视 PEDESTAL"
     finally:
         pygame.quit()
+
+
+def _net():
+    import torch
+
+    from strategy.model import Net, NetPolicy
+    torch.manual_seed(0)
+    return NetPolicy(Net(32))
+
+
+@pytest.fixture
+def headless(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
+    yield
+    pygame.quit()
+
+
+def test_panel_only_for_worldstate_policy(headless, monkeypatch):
+    from simulation.arena.baselines import make
+    from simulation.scene.arena_scene import ArenaScene
+    game = ui.Game(("神经网络", _net()), ("l2", make("l2")), seed=0)
+    assert game.watch == 0 and game.screen.get_width() > ui.W
+    calls = []
+    monkeypatch.setattr(ArenaScene, "render", lambda *a, **k: calls.append(1) or pygame.Surface((384, 216)))
+    rules = ui.Game(("l2", make("l2")), ("flipper", make("flipper")), seed=0)
+    assert rules.watch is None and rules.screen.get_width() == ui.W
+    for _ in range(30):
+        rules.update(rules.cfg.dt)
+        rules.draw()
+    assert not calls
+
+
+def test_tab_switches_between_two_nets(headless):
+    game = ui.Game(("a", _net()), ("b", _net()), seed=0)
+    assert game.watch == 0
+    game.handle(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_TAB))
+    assert game.watch == 1
+
+
+def test_panel_labels(headless):
+    from simulation.arena.baselines import make
+    game = ui.Game(("神经网络", _net()), ("planner", make("planner")), seed=0)
+    for _ in range(20):
+        game.update(game.cfg.dt)
+    lines = game.panel_lines()
+    assert "检测来源：代理前端（真值）" in lines
+    assert any(line.startswith("决策来源：WorldModel → 神经网络") for line in lines)
+
+
+def test_self_view_frame_text(headless):
+    from common.detections import FrameDetections
+    from common.worldstate import Holding
+    from simulation.arena.baselines import make
+    game = ui.Game(("神经网络", _net()), ("planner", make("planner")), seed=0)
+    game.update(game.cfg.dt)
+    seat = game.ctrl[0].seat
+    seat.last_frames = [FrameDetections(game.sim.t, "gimbal", None, [], None, [], [], Holding.known(1, False, False))]
+    assert any("看自己" in line for line in game.panel_lines())
+
+
+def test_full_match_smoke(headless):
+    from simulation.arena.baselines import make
+    game = ui.Game(("神经网络", _net()), ("planner", make("planner")), seed=1)
+    while not game.sim.done:
+        game.update(game.cfg.dt)
+        game.draw()

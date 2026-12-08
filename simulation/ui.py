@@ -17,6 +17,7 @@ from .arena.match import Agent
 from .arena.pilot import primitive
 from .arena.sim import Command, Sim
 from .fonts import font_path
+from .panel import WIDTH as PANEL_W, PerceptionPanel
 
 W, H = 1200, 700
 S = 0.086                   # 像素 / mm
@@ -43,6 +44,8 @@ def wrect(x0, y0, x1, y1):
 
 def label(a):
     kind = a[0]
+    if kind == "fail":
+        return label(a[1]) + "（失败）"
     if kind == "pick":
         return "拿地块" if a[1] == BLOCK else "拿天空块"
     if kind == "return":
@@ -117,7 +120,12 @@ class Game:
         self.perf = perf
         pygame.init()
         pygame.display.set_caption("WTR27-WorldSense demo")
-        self.screen = pygame.display.set_mode((W, H))
+        # 感知面板只给 WorldState 策略一方（神经网络）；人工与真值规则基线不显示
+        self.ws_teams = [t for t, s in enumerate(self.spec)
+                         if s != "human" and not getattr(s[1], "uses_truth", False)]
+        self.watch = self.ws_teams[0] if self.ws_teams else None
+        self.panel = PerceptionPanel() if self.ws_teams else None
+        self.screen = pygame.display.set_mode((W + (PANEL_W if self.ws_teams else 0), H))
         path = font_path()
         self.fonts = {n: pygame.font.Font(path, n) for n in (14, 17, 22, 40)}
         self.field = self._field()
@@ -142,6 +150,8 @@ class Game:
                 self.paused = not self.paused
             elif ev.key == pygame.K_RETURN:
                 self.reset()
+            elif ev.key == pygame.K_TAB and len(self.ws_teams) == 2:
+                self.watch = 1 - self.watch
             elif ev.key in KEY_NAME:
                 for c in self.ctrl:
                     if isinstance(c, Human):
@@ -239,12 +249,21 @@ class Game:
             self.text(label(r.action), cx, cy + rad + 14, 14, (255, 230, 90), center=True)
         self.text(self.names[r.team], cx, cy - rad - 14, 14, INK, center=True)
 
-    def _target(self, c):
-        """画出 AI 当前高层动作的目标，返回"高层动作名  注视 注视目标名"。"""
+    @staticmethod
+    def _intent(c):
+        """"高层动作名  注视 注视目标名"，没有动作时为"等待"。"""
         p = c.pilot  # 第一个 tick 之前 Agent 还没有 Seat
         if p is None or p.macro is None:
             return "等待"
-        m, intent = p.macro, f"{macro_name(p.macro)}  注视 {gaze_name(p.gaze)}"
+        return f"{macro_name(p.macro)}  注视 {gaze_name(p.gaze)}"
+
+    def _target(self, c):
+        """画出 AI 当前高层动作的目标，返回"高层动作名  注视 注视目标名"。"""
+        intent = self._intent(c)
+        p = c.pilot
+        if p is None or p.macro is None:
+            return intent
+        m = p.macro
         a = primitive(m)
         if a is None or a[0] == "discard":  # 等待、原地丢弃没有目标点
             return intent
@@ -301,8 +320,35 @@ class Game:
         self.text("P 暂停  回车 重开  Esc 退出", x, H - 50, 14, DIM)
         self.text("两座全塔且至少一座在公共区 → 解锁五色石（250 分）", x, H - 28, 14, DIM)
 
+    def _seat(self):
+        """所选网络方的 Seat，没有（或第一个 tick 之前）为 None。"""
+        return None if self.watch is None else self.ctrl[self.watch].seat
+
+    def panel_lines(self):
+        """感知面板的文字（测试用）。"""
+        seat = self._seat()
+        if seat is None:
+            return []
+        return [s for s, _ in self.panel.rows(self.sim, seat, self.watch, self._intent(self.ctrl[self.watch]))]
+
+    def _perception_overlay(self, seat):
+        """场地上画所选网络方的相机视场扇形和 WorldModel 对对手位置的估计。"""
+        sim, t = self.sim, self.watch
+        r = sim.robots[t]
+        bearing, half, reach = sim.camera_bearing(t), sim.rig.fov_h / 2, 3000.0
+        pts = [w2s(r.x, r.y)] + [w2s(r.x + reach * math.cos(bearing + a), r.y + reach * math.sin(bearing + a))
+                                 for a in (-half + k * half / 4 for k in range(9))]
+        layer = pygame.Surface((W, H), pygame.SRCALPHA)
+        pygame.draw.polygon(layer, (*TEAM_LIGHT[t], 60), pts)
+        self.screen.blit(layer, (0, 0))
+        o = seat.ws.opponent
+        if o.x is not None:
+            std = math.sqrt(max(o.pos_cov.trace() / 2, 0.0)) if o.pos_cov is not None else 0.0
+            pygame.draw.circle(self.screen, TEAM_LIGHT[t], w2s(o.x, o.y), max(int(max(std, 150) * S), 4), 2)
+
     def draw(self):
         sim, scr = self.sim, self.screen
+        scr.fill(BG)
         scr.blit(self.field, (0, 0))
         scores = sim.scores()
         left = max(self.cfg.match_time - sim.t, 0)
@@ -327,9 +373,16 @@ class Game:
                 self._item(kind, t, x, y)
         intents = {c.team: self._target(c) for c in self.ctrl if isinstance(c, Agent)}
         a = min(self.acc / self.cfg.dt, 1.0)
+        seat = self._seat()
+        if seat is not None:
+            self._perception_overlay(seat)
         for r in sim.robots:
             self._robot(r, a)
         self._panel(intents)
+        if seat is not None:
+            pygame.draw.line(scr, (60, 62, 70), (W, 0), (W, H), 2)
+            self.panel.draw(scr, self.text, W + 10, sim, seat, self.watch, self.names[self.watch],
+                            self._intent(self.ctrl[self.watch]))
 
         if sim.done or self.paused:
             shade = pygame.Surface((int(2 * VX * S), 120), pygame.SRCALPHA)

@@ -209,3 +209,14 @@ def test_beliefs_stay_valid_through_a_full_match(a, b):
         right = sum(int(np.argmax(tb.probs)) == idx(tuple(tw.blocks), tw.top)
                     for tb, tw in zip(ws.towers, m.sim.towers))
         assert right >= 7
+
+
+def test_seat_keeps_last_frames():
+    from simulation.arena.match import Match
+    m = Match(seed=0)
+    for _ in range(5):
+        m.sim.step({})
+        for seat in m.seats:
+            seat.sense(m.sim)
+    for seat in m.seats:
+        assert seat.last_frames and all(f.t == m.sim.t for f in seat.last_frames)

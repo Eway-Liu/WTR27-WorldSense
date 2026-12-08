@@ -35,11 +35,13 @@ class Seat:
         self.world = WorldModel(team, cfg, start, opponent_start=START[1 - team])
         self.ws = self.world.state()
         self.last_decision = -math.inf
+        self.last_frames = []    # 本 tick 前端给出的检测帧（界面显示用）
         self.uses_truth = False  # 真值策略：只在动作结束或真值前提失效时重新决策
 
     def sense(self, sim):
         """本 tick 的检测帧先于 SelfInfo 处理，返回最新 WorldState。"""
-        for frame in self.frontend.observe(sim, self.team):
+        self.last_frames = self.frontend.observe(sim, self.team)
+        for frame in self.last_frames:
             self.localizer.observe(frame.localization)
             self.world.update(frame)
         return self._update_self(sim)

@@ -148,6 +148,19 @@ python play.py --red flipper --blue runs/worldstate/best.pt --speed 4    # 观�
 
 右侧面板会显示当前可用的操作、双方得分、保护法则与五色石状态，以及 AI 当前的意图（高层动作名与云台注视目标名，如 `PLACE_BLOCK(4)  注视 SITE(4)`）。
 
+有神经网络一方时，窗口右边多一列**感知面板**，按决策流程自上而下显示这一方的：
+
+1. 云台相机画面（由场地模型渲染，10 Hz），画面上框出这一帧检测到的塔、基座、传递区和对手；
+2. 检测来源（目前是代理前端，即真值）；
+3. WorldModel：10 座塔最可能的状态与概率（久未看到的变灰）、对手估计位置与意图、期望比分、本方补给估计；
+4. 决策：当前高层动作与注视目标。
+
+场地上同时画出这一方的相机视场扇形和 WorldModel 估计的对手位置。两方都是神经网络时按 `Tab` 切换；人工和规则基线一方不显示感知面板（规则基线直接读真值决策，不用 WorldModel）。视觉部分接入后，前端带上相机图像（`last_image`）就会直接显示真实画面。
+
+```bash
+python play.py --red planner --blue runs/worldstate/best.pt   # 观看完整的"相机 → 检测 → WorldModel → 决策"流程
+```
+
 ## 训练与评估
 
 ```bash
@@ -156,6 +169,7 @@ python train.py --hours 6 --run runs/worldstate --resume
 tensorboard --logdir runs                         # 胜率、分差、吞吐量曲线
 python evaluate.py runs/worldstate/best.pt         # 胜率、比分、建塔位置分布
 python evaluate.py runs/worldstate/best.pt --opp-perf 1.3
+python -m simulation.tools.jam_stats --red planner --blue runs/worldstate/best.pt   # 两车互相卡位的总时长与 ≥5 s 的段
 pytest
 ```
 
@@ -216,7 +230,7 @@ pytest tests/strategy/test_obs.py -k mirrored -v                             # �
 python play.py --red l2 --blue l2 --speed 2                                  # 观战，右侧面板显示 AI 的动作与注视目标
 ```
 
-对战界面目前不画相机视野，也不标出这一帧看到了哪些塔。
+对战界面的感知面板显示神经网络一方的相机画面，并框出这一帧代理前端判为可见的对象。代理前端只判水平视场、距离和 L2 遮挡，所以近处的塔可能被判为可见却不在画面里，面板会在画面下方标"画面外"。
 
 ## 仿真的假设
 
