@@ -7,6 +7,7 @@ import math
 import random
 
 import pygame
+from pygame._sdl2 import video
 
 from common.config import Config
 from common.field import BLUE, FENCE, L1_HALF, L2_HALF, PEDESTAL, PEDESTAL_R, RED, SITE, SITES, TRANSFER, team_side
@@ -17,7 +18,7 @@ from .arena.match import Agent
 from .arena.pilot import primitive
 from .arena.sim import Command, Sim
 from .fonts import font_path
-from .panel import WIDTH as PANEL_W, PerceptionPanel
+from .panel import WIDTH as PANEL_W, PanelWindow
 
 W, H = 1200, 700
 S = 0.086                   # 像素 / mm
@@ -123,11 +124,12 @@ class Game:
         # 感知面板只给 WorldState 策略一方（神经网络）；人工与真值规则基线不显示
         self.ws_teams = [t for t, s in enumerate(self.spec)
                          if s != "human" and not getattr(s[1], "uses_truth", False)]
-        self.watch = self.ws_teams[0] if self.ws_teams else None
-        self.panel = PerceptionPanel() if self.ws_teams else None
-        self.screen = pygame.display.set_mode((W + (PANEL_W if self.ws_teams else 0), H))
+        self.screen = pygame.display.set_mode((W, H))
         path = font_path()
         self.fonts = {n: pygame.font.Font(path, n) for n in (14, 17, 22, 40)}
+        self.panels = {t: PanelWindow(t, f"{TEAM_NAME[t]}（{self.spec[t][0]}）感知", self.fonts,
+                                      self._panel_position(i, len(self.ws_teams)))
+                       for i, t in enumerate(self.ws_teams)}
         self.field = self._field()
         self.held = set()
         self.reset()
@@ -150,8 +152,7 @@ class Game:
                 self.paused = not self.paused
             elif ev.key == pygame.K_RETURN:
                 self.reset()
-            elif ev.key == pygame.K_TAB and len(self.ws_teams) == 2:
-                self.watch = 1 - self.watch
+
             elif ev.key in KEY_NAME:
                 for c in self.ctrl:
                     if isinstance(c, Human):
@@ -320,20 +321,36 @@ class Game:
         self.text("P 暂停  回车 重开  Esc 退出", x, H - 50, 14, DIM)
         self.text("两座全塔且至少一座在公共区 → 解锁五色石（250 分）", x, H - 28, 14, DIM)
 
-    def _seat(self):
-        """所选网络方的 Seat，没有（或第一个 tick 之前）为 None。"""
-        return None if self.watch is None else self.ctrl[self.watch].seat
+    @staticmethod
+    def _panel_position(i, n):
+        """n 个面板窗口中的第 i 个：依次排在主窗口右侧，放不下时整体靠屏幕右边（可能盖住主窗口）。"""
+        try:
+            x, y = video.Window.from_display_module().position
+            screen_w = pygame.display.get_desktop_sizes()[0][0]
+        except (pygame.error, IndexError):
+            return None
+        left = max(min(x + W, screen_w - n * PANEL_W), 0)
+        return left + i * PANEL_W, y
 
-    def panel_lines(self):
-        """感知面板的文字（测试用）。"""
-        seat = self._seat()
-        if seat is None:
+    def panel_lines(self, team):
+        """team 感知面板的文字（测试用）。"""
+        seat = self.ctrl[team].seat
+        if team not in self.panels or seat is None:
             return []
-        return [s for s, _ in self.panel.rows(self.sim, seat, self.watch, self._intent(self.ctrl[self.watch]))]
+        return [s for s, _ in self.panels[team].panel.rows(self.sim, seat, team, self._intent(self.ctrl[team]))]
 
-    def _perception_overlay(self, seat):
-        """场地上画所选网络方的相机视场扇形和 WorldModel 对对手位置的估计。"""
-        sim, t = self.sim, self.watch
+    def close_panel(self, window):
+        """关掉某个面板窗口；不是面板窗口返回 False。"""
+        for t, p in list(self.panels.items()):
+            if p.owns(window):
+                p.close()
+                del self.panels[t]
+                return True
+        return False
+
+    def _perception_overlay(self, t, seat):
+        """场地上画网络方 t 的相机视场扇形和 WorldModel 对对手位置的估计。"""
+        sim = self.sim
         r = sim.robots[t]
         bearing, half, reach = sim.camera_bearing(t), sim.rig.fov_h / 2, 3000.0
         pts = [w2s(r.x, r.y)] + [w2s(r.x + reach * math.cos(bearing + a), r.y + reach * math.sin(bearing + a))
@@ -373,16 +390,14 @@ class Game:
                 self._item(kind, t, x, y)
         intents = {c.team: self._target(c) for c in self.ctrl if isinstance(c, Agent)}
         a = min(self.acc / self.cfg.dt, 1.0)
-        seat = self._seat()
-        if seat is not None:
-            self._perception_overlay(seat)
+        for t in self.panels:
+            if self.ctrl[t].seat is not None:
+                self._perception_overlay(t, self.ctrl[t].seat)
         for r in sim.robots:
             self._robot(r, a)
         self._panel(intents)
-        if seat is not None:
-            pygame.draw.line(scr, (60, 62, 70), (W, 0), (W, H), 2)
-            self.panel.draw(scr, self.text, W + 10, sim, seat, self.watch, self.names[self.watch],
-                            self._intent(self.ctrl[self.watch]))
+        for t, p in self.panels.items():
+            p.show(sim, self.ctrl[t].seat, self.names[t], self._intent(self.ctrl[t]))
 
         if sim.done or self.paused:
             shade = pygame.Surface((int(2 * VX * S), 120), pygame.SRCALPHA)
@@ -401,7 +416,10 @@ class Game:
         clock = pygame.time.Clock()
         while True:
             for ev in pygame.event.get():
-                if ev.type == pygame.QUIT or (ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE):
+                if ev.type == pygame.WINDOWCLOSE and self.close_panel(getattr(ev, "window", None)):
+                    continue   # 关掉面板窗口不退出
+                if ev.type in (pygame.QUIT, pygame.WINDOWCLOSE) or (
+                        ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE):
                     pygame.quit()
                     return
                 self.handle(ev)

@@ -1,4 +1,4 @@
-"""对战界面右侧的感知面板：神经网络一方的"相机画面 → 检测 → WorldModel → 决策"。
+"""对战界面的感知面板：神经网络一方的"相机画面 → 检测 → WorldModel → 决策"，每个神经网络一方一个独立窗口。
 
 相机画面由场地模型渲染，只用于显示；检测来自代理前端（真值）。视觉部分接入后，前端若带
 last_image 属性就直接显示那张图，检测叠加和其余部分不变。
@@ -7,6 +7,7 @@ import math
 
 import numpy as np
 import pygame
+from pygame._sdl2 import video
 
 from common.field import BLUE, RED, SITES
 from common.rules import TOWER_STATES
@@ -15,7 +16,8 @@ from strategy.actions import gaze_name, macro_name
 
 from .scene.arena_scene import ArenaScene, scene_z
 
-WIDTH = 440                 # 面板列宽
+WIDTH, HEIGHT = 440, 700    # 面板窗口尺寸
+BG = (28, 30, 36)
 RENDER = (384, 216)         # 相机画面渲染尺寸
 SHOW = (420, 236)           # 放大后显示尺寸
 FRAME_PERIOD = 0.1          # s，相机 10 Hz
@@ -153,3 +155,37 @@ class PerceptionPanel:
             big = s in ("WorldModel",) or s.startswith("决策：")
             text(s, x, y, 17 if big else 14, col)
             y += 23 if big else 19
+
+
+class PanelWindow:
+    """一个神经网络一方的感知面板窗口（主窗口之外的第二个 SDL 窗口）。"""
+
+    def __init__(self, team, title, fonts, position=None):
+        self.team, self.fonts = team, fonts
+        self.panel = PerceptionPanel()
+        self.window = video.Window(title, size=(WIDTH, HEIGHT))
+        if position is not None:
+            self.window.position = position
+        self.renderer = video.Renderer(self.window)
+        self.surface = pygame.Surface((WIDTH, HEIGHT))
+
+    def text(self, s, x, y, size=17, col=INK):
+        img = self.fonts[size].render(s, True, col)
+        self.surface.blit(img, (x, y))
+        return img.get_width()
+
+    def show(self, sim, seat, name, intent):
+        """画一帧；seat 为 None（第一个 tick 之前）时只清屏。"""
+        self.surface.fill(BG)
+        if seat is not None:
+            self.panel.draw(self.surface, self.text, 10, sim, seat, self.team, name, intent)
+        texture = video.Texture.from_surface(self.renderer, self.surface)
+        self.renderer.clear()
+        texture.draw()
+        self.renderer.present()
+
+    def owns(self, window):
+        return window is not None and getattr(window, "id", None) == self.window.id
+
+    def close(self):
+        self.window.destroy()
