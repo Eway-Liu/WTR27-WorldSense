@@ -36,9 +36,9 @@ class Config:
     dt: float = 0.1
 
     # BR
-    robot_radius: float = 0.35
-    robot_speed: float = 1.5      # m/s，全向
-    reach: float = 0.9            # 机器人中心到目标中心的最大操作距离
+    robot_radius: float = 350.0  # mm
+    robot_speed: float = 1500.0   # mm/s，全向
+    reach: float = 900.0          # 机器人中心到目标中心的最大操作距离（mm）
     carry_limit: int = 2
     arrive_time: float = 6.0      # 开局从启动区到达 L1 的耗时
     climb_time: float = 3.0       # L1 <-> L2
@@ -67,5 +67,5 @@ class Config:
     stone_points: int = 250
 
     # 感知：相机相对所在平台的高度、塔位与基座记忆的置信度半衰期
-    camera_height: float = 0.25
+    camera_height: float = 250.0  # mm
     observation_half_life: float = 15.0

@@ -1,16 +1,30 @@
-"""场地几何（规则 V3 附录 3）。单位：米；原点在场地中心，x 向东（蓝方为正），y 向北。"""
+"""场地几何（规则 V3 附录 3）。
+
+坐标系与 simulation 一致：单位 mm，原点在场地中心地面，+X 正北、+Y 正西、+Z 向上。
+红方在西半场（Y > 0），蓝方在东半场（Y < 0）。
+"""
 import math
 from dataclasses import dataclass
 from typing import Optional
 
+from .field_layout import BUILD_SITE_HALF_MM, TOWER_SITE_CENTERS_MM
+
 RED, BLUE = 0, 1
 
-L1_HALF = 3.0       # L1 为 6 m x 6 m（含围栏）
-L2_HALF = 1.5       # L2 为 3 m x 3 m
-L2_HEIGHT = 0.30    # L2 高出 L1 300 mm
-FENCE = 0.05
-SITE = 0.5          # 建塔处边长
-PEDESTAL_R = 0.135  # 中央基座半径
+FIELD_HALF = 5500.0  # 场地 11000 x 11000（围栏内侧）
+L1_HALF = 3000.0     # L1 为 6000 x 6000（含围栏）
+L2_HALF = 1500.0     # L2 为 3000 x 3000
+L1_HEIGHT = 600.0    # L1 高出地面
+L2_HEIGHT = 300.0    # L2 高出 L1
+FENCE = 50.0
+SITE = 2 * BUILD_SITE_HALF_MM  # 建塔处边长
+PEDESTAL_R = 135.0   # 中央基座半径
+PEDESTAL_HEIGHT = 800.0
+
+
+def team_side(team):
+    """本队半场的 Y 符号：红方 +1（西），蓝方 −1（东）。"""
+    return 1 if team == RED else -1
 
 
 @dataclass(frozen=True)
@@ -22,30 +36,28 @@ class Site:
     owner: Optional[int]   # None 为公共建塔处
 
 
-_c = L1_HALF - FENCE - SITE / 2
-_d = L2_HALF - SITE / 2
-SITES = (
-    Site(0, -_c, _c, 1, RED), Site(1, -_c, -_c, 1, RED),
-    Site(2, _c, _c, 1, BLUE), Site(3, _c, -_c, 1, BLUE),
-    Site(4, 0.0, _c, 1, None), Site(5, 0.0, -_c, 1, None),
-    Site(6, -_d, _d, 2, None), Site(7, -_d, -_d, 2, None),
-    Site(8, _d, _d, 2, None), Site(9, _d, -_d, 2, None),
-)
+def _site(site_id, x, y):
+    if max(abs(x), abs(y)) <= L2_HALF:
+        return Site(site_id, x, y, 2, None)
+    return Site(site_id, x, y, 1, None if abs(y) < 1e-9 else RED if y > 0 else BLUE)
+
+
+SITES = tuple(_site(i, float(x), float(y)) for i, x, y in sorted(TOWER_SITE_CENTERS_MM))
+assert [s.id for s in SITES] == list(range(len(SITES)))
 
 PEDESTAL = (0.0, 0.0)
-PEDESTAL_HEIGHT = 0.8
 # 传递区靠 L1 一侧的边缘中点，BR 在 L1 上伸入传递区拿取
-TRANSFER = ((-L1_HALF, -1.3), (L1_HALF, -1.3))
-START = ((-2.5, -1.3), (2.5, -1.3))
+TRANSFER = ((-1300.0, L1_HALF), (-1300.0, -L1_HALF))
+START = ((-1300.0, 2500.0), (-1300.0, -2500.0))
 
 
 def legal(team, level, x, y, r):
     """半径 r 的 BR 中心能否位于 (x, y)。BR 在 L1 上只能待在本方半场，L2 全公共。"""
-    r -= 1e-9
+    r -= 1e-6
     if level == 1:
         lim = L1_HALF - FENCE - r
-        sx = x if team == BLUE else -x
-        if not (r <= sx <= lim and abs(y) <= lim):
+        own = y * team_side(team)
+        if not (r <= own <= lim and abs(x) <= lim):
             return False
         if max(abs(x), abs(y)) < L2_HALF + r:
             return False

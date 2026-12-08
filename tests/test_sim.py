@@ -41,9 +41,9 @@ def test_site_layout():
 
 
 def test_robot_stays_in_own_half_of_l1():
-    assert legal(RED, 1, -2.2, 0.0, 0.35)
-    assert not legal(RED, 1, 2.2, 0.0, 0.35)
-    assert legal(RED, 2, 0.8, 0.0, 0.35)  # L2 全公共
+    assert legal(RED, 1, 0.0, 2200, 350)
+    assert not legal(RED, 1, 0.0, -2200, 350)
+    assert legal(RED, 2, 0.0, -800, 350)  # L2 全公共
 
 
 def test_every_usable_site_has_a_stand():
@@ -55,29 +55,29 @@ def test_every_usable_site_has_a_stand():
 
 
 def test_build_order_and_scores():
-    sim = ready(items=[BLOCK, TOP], near=0)
-    assert not sim.can(RED, ("top", 0))  # 塔顶不能直接放在空地或塔基上
-    assert do(sim, RED, ("place", 0))
-    assert not sim.can(RED, ("top", 0))
+    sim = ready(items=[BLOCK, TOP], near=1)
+    assert not sim.can(RED, ("top", 1))  # 塔顶不能直接放在空地或塔基上
+    assert do(sim, RED, ("place", 1))
+    assert not sim.can(RED, ("top", 1))
     sim.robots[RED].items.append(BLOCK)
-    assert do(sim, RED, ("place", 0))
-    assert do(sim, RED, ("top", 0))
+    assert do(sim, RED, ("place", 1))
+    assert do(sim, RED, ("top", 1))
     assert sim.scores() == [10 + 20 + 40, 0]
     sim.robots[RED].items.append(BLOCK)
-    assert not sim.can(RED, ("place", 0))  # 全塔上不能再加
+    assert not sim.can(RED, ("place", 1))  # 全塔上不能再加
 
 
 def test_l2_scores_double():
-    sim = ready(items=[BLOCK], near=6, level=2)
-    assert do(sim, RED, ("place", 6))
+    sim = ready(items=[BLOCK], near=3, level=2)
+    assert do(sim, RED, ("place", 3))
     assert sim.scores() == [20, 0]
 
 
 def test_block_can_be_placed_into_l2_from_l1_but_top_cannot():
-    sim = ready(items=[BLOCK, TOP], near=6, level=1)
-    sim.towers[6].blocks = [RED]
-    assert do(sim, RED, ("place", 6))
-    assert not sim.can(RED, ("top", 6))
+    sim = ready(items=[BLOCK, TOP], near=3, level=1)
+    sim.towers[3].blocks = [RED]
+    assert do(sim, RED, ("place", 3))
+    assert not sim.can(RED, ("top", 3))
 
 
 def test_cannot_use_opponent_exclusive_site():
@@ -86,32 +86,32 @@ def test_cannot_use_opponent_exclusive_site():
 
 
 def test_shared_tower_scores_by_colour_and_top_face():
-    sim = ready(BLUE, items=[BLOCK, TOP], near=6, level=2)
-    sim.towers[6].blocks = [RED]
-    assert do(sim, BLUE, ("place", 6))
-    assert do(sim, BLUE, ("top", 6))
+    sim = ready(BLUE, items=[BLOCK, TOP], near=3, level=2)
+    sim.towers[3].blocks = [RED]
+    assert do(sim, BLUE, ("place", 3))
+    assert do(sim, BLUE, ("top", 3))
     assert sim.scores() == [20, 40 + 80]
 
 
 def test_flip_steals_top():
-    sim = ready(BLUE, near=6, level=2)
-    sim.towers[6] = Tower([RED, RED], RED)
-    assert not sim.can(RED, ("flip", 6))  # 不能翻自己的
-    assert do(sim, BLUE, ("flip", 6))
+    sim = ready(BLUE, near=3, level=2)
+    sim.towers[3] = Tower([RED, RED], RED)
+    assert not sim.can(RED, ("flip", 3))  # 不能翻自己的
+    assert do(sim, BLUE, ("flip", 3))
     assert sim.scores() == [60, 80]
 
 
 def test_flip_needs_a_free_hand():
-    sim = ready(BLUE, items=[BLOCK, BLOCK], near=6, level=2)
-    sim.towers[6] = Tower([RED, RED], RED)
-    assert not sim.can(BLUE, ("flip", 6))
+    sim = ready(BLUE, items=[BLOCK, BLOCK], near=3, level=2)
+    sim.towers[3] = Tower([RED, RED], RED)
+    assert not sim.can(BLUE, ("flip", 3))
 
 
 def test_losing_a_race_keeps_the_item():
-    sim = ready(RED, items=[BLOCK], near=6, level=2)
-    sim.towers[6].blocks = [RED]
-    assert sim.start(RED, ("place", 6))
-    sim.towers[6].blocks.append(BLUE)  # 对手抢先放了中段
+    sim = ready(RED, items=[BLOCK], near=3, level=2)
+    sim.towers[3].blocks = [RED]
+    assert sim.start(RED, ("place", 3))
+    sim.towers[3].blocks.append(BLUE)  # 对手抢先放了中段
     while sim.robots[RED].action is not None:
         sim.step({})
     assert sim.events[-1][3] is False
@@ -119,9 +119,9 @@ def test_losing_a_race_keeps_the_item():
 
 
 def test_protection_needs_two_towers_one_public():
-    sim = ready(near=0)
-    sim.towers[0] = Tower([RED, RED], RED)
+    sim = ready(near=1)
     sim.towers[1] = Tower([RED, RED], RED)
+    sim.towers[0] = Tower([RED, RED], RED)
     sim._check_protection()
     assert not sim.unlocked[RED]  # 两座都在专属区
     sim.towers[4] = Tower([RED, RED], RED)
@@ -131,10 +131,10 @@ def test_protection_needs_two_towers_one_public():
 
 def test_protection_is_permanent_and_stone_scores_once():
     sim = ready()
-    sim.towers[0] = Tower([RED, RED], RED)
-    sim.towers[6] = Tower([RED, RED], RED)
+    sim.towers[1] = Tower([RED, RED], RED)
+    sim.towers[3] = Tower([RED, RED], RED)
     sim._check_protection()
-    sim.towers[6].top = BLUE
+    sim.towers[3].top = BLUE
     sim._check_protection()
     assert sim.unlocked[RED]
     while not sim.stone_ready[RED]:
@@ -142,7 +142,7 @@ def test_protection_is_permanent_and_stone_scores_once():
     assert sim.t == pytest.approx(sim.cfg.stone_fetch_time, abs=0.11)
 
     r = sim.robots[RED]
-    r.stone, r.level, r.x, r.y = True, 2, -0.6, 0.0
+    r.stone, r.level, r.x, r.y = True, 2, 0.0, 600
     sim.robots[BLUE].stone = True
     assert do(sim, RED, ("stone",))
     assert sim.pedestal == RED and not sim.robots[BLUE].stone
@@ -173,23 +173,23 @@ def test_tr_schedule():
 
 
 def test_perf_scales_speed_and_action_time():
-    sim = ready(BLUE, [BLOCK], near=2)
+    sim = ready(BLUE, [BLOCK], near=8)
     sim.perf = (perf_factors(1.0), perf_factors(1.25))
-    assert sim.duration(BLUE, ("place", 2)) == pytest.approx(sim.cfg.place_base_time / 1.25)
+    assert sim.duration(BLUE, ("place", 8)) == pytest.approx(sim.cfg.place_base_time / 1.25)
     assert sim.duration(RED, ("climb",)) == sim.cfg.climb_time
     for team in (RED, BLUE):
         r = sim.robots[team]
-        r.level, r.x, r.y = 1, (2.0 if team else -2.0), -2.0
-        y0 = r.y
-        sim.step({team: Command(move=(0, 1))})
-        assert r.y - y0 == pytest.approx(sim.cfg.robot_speed * sim.cfg.dt * (1.25 if team else 1.0))
+        r.level, r.x, r.y = 1, -2000, (-2000 if team else 2000)
+        x0 = r.x
+        sim.step({team: Command(move=(1, 0))})
+        assert r.x - x0 == pytest.approx(sim.cfg.robot_speed * sim.cfg.dt * (1.25 if team else 1.0))
 
 
 def test_perf_parameters_are_independent():
     sim = Sim(seed=0, perf=(1.0, {"robot_speed": 1.2, "flip_time": 0.8}))
     c = sim.cfg
     assert sim.speed(BLUE) == pytest.approx(c.robot_speed * 1.2)
-    assert sim.duration(BLUE, ("flip", 6)) == pytest.approx(c.flip_time / 0.8)
+    assert sim.duration(BLUE, ("flip", 3)) == pytest.approx(c.flip_time / 0.8)
     assert sim.duration(BLUE, ("climb",)) == c.climb_time  # 没写的参数不变
     assert sim.speed(RED) == c.robot_speed
     f = random_perf(random.Random(0), 0.3)
@@ -198,20 +198,20 @@ def test_perf_parameters_are_independent():
 
 
 def test_planner_only_starts_what_it_can_finish():
-    sim = ready(RED, [BLOCK], near=0)
+    sim = ready(RED, [BLOCK], near=1)
     sim.tick = int((sim.cfg.match_time - 1.0) / sim.cfg.dt)
     assert make("planner")(sim, RED) == 0  # 1 秒放不完塔基 -> WAIT
     sim.tick = int((sim.cfg.match_time - 2.5) / sim.cfg.dt)  # 只够放眼前这座，来不及去分更高的 L2
-    assert make("planner")(sim, RED) == PLACE_BLOCK + 0
+    assert make("planner")(sim, RED) == PLACE_BLOCK + 1
 
 
 def test_robots_block_each_other():
     sim = ready()
     a, b = sim.robots
     a.level = b.level = 2
-    a.x, a.y, b.x, b.y = -0.5, 0.8, 0.5, 0.8
+    a.x, a.y, b.x, b.y = 800, 500, 800, -500
     for _ in range(30):
-        sim.step({RED: Command(move=(1, 0))})
+        sim.step({RED: Command(move=(0, -1))})
     assert math.hypot(a.x - b.x, a.y - b.y) >= 2 * sim.cfg.robot_radius - 1e-6
 
 
@@ -221,7 +221,7 @@ def test_carry_limit_and_mask():
     m = mask(sim, RED)
     assert len(m) == N_MACROS and m[0]
     assert not m[PICK_TOP]
-    assert m[PLACE_BLOCK + 0] and not m[PLACE_TOP + 0] and not m[FLIP_TOP + 6]
+    assert m[PLACE_BLOCK + 1] and not m[PLACE_TOP + 1] and not m[FLIP_TOP + 3]
 
 
 @pytest.mark.parametrize("a", NAMES)
@@ -235,7 +235,7 @@ def test_baselines_play_full_matches(a, b):
         assert site.owner is None or all(t == site.owner for t in tw.blocks)
     for r in sim.robots:
         assert len(r.items) <= sim.cfg.carry_limit
-        assert legal(r.team, r.level, r.x, r.y, sim.cfg.robot_radius - 0.01)
+        assert legal(r.team, r.level, r.x, r.y, sim.cfg.robot_radius - 10)
     assert max(sim.scores()) > 200
 
 
@@ -266,5 +266,5 @@ def test_human_controls(monkeypatch):
     hold(pygame.K_s, 0.6)              # 往南走到 1 号建塔处旁
     press(pygame.K_e)
     press(pygame.K_e)
-    assert sim.towers[1].blocks == [RED, RED] and me.items == []
+    assert sim.towers[0].blocks == [RED, RED] and me.items == []
     g.draw()

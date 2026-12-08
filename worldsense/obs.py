@@ -1,16 +1,17 @@
 """World State 的部分观测向量编码。
 
-统一换算到"本方在西半场"的视角，红蓝双方共用同一个网络：蓝方的 x 取反，
-建塔处编号按东西镜像重排。
+统一换算到"本方在西半场"的视角，红蓝双方共用同一个网络：蓝方的 Y 取反，
+建塔处编号按东西镜像重排。坐标按场地坐标系（mm，+X 正北、+Y 正西）。
 """
 import numpy as np
 
 from .config import PERF_KEYS
-from .field import BLUE, SITES
+from .field import BLUE, SITES, team_side
 from .pilot import MACRO_TIMEOUT, N_MACROS, N_SITES, PLACE_BLOCK, macro_of, mask
 from .sim import BLOCK, TOP, construction_scores
 
-MIRROR = (2, 3, 0, 1, 4, 5, 8, 9, 6, 7)  # 东西镜像后的建塔处编号
+# 东西镜像（Y 取反）后的建塔处编号
+MIRROR = tuple(next(j.id for j in SITES if (j.x, j.y) == (s.x, -s.y)) for s in SITES)
 N_KINDS = 8                              # 高层动作的类别数（三类放置/翻转不分建塔处）
 MACRO_DIM = N_KINDS + N_SITES            # 一个高层动作的编码：类别 one-hot + 目标建塔处 one-hot
 ROBOT_DIM = 7 + len(PERF_KEYS)
@@ -21,9 +22,10 @@ PEDESTAL_DIM = 3
 SCORE_DIM = 3
 OBS_DIM = (1 + ROBOT_DIM + OPP_ROBOT_DIM + N_SITES * TOWER_DIM + SUPPLY_DIM
            + PEDESTAL_DIM + SCORE_DIM + 2 * (MACRO_DIM + 2))
-OBS_VERSION = 3  # 观测的含义或顺序变了就加一，旧模型会拒绝加载
+OBS_VERSION = 4  # 观测的含义或顺序变了就加一，旧模型会拒绝加载
 
-SPEED_SCALE, TIME_SCALE = 2.0, 5.0  # 性能参数的归一化：速度 m/s、动作耗时 s
+SPEED_SCALE, TIME_SCALE = 2000.0, 5.0  # 性能参数的归一化：速度 mm/s、动作耗时 s
+POS_SCALE = 3000.0  # 位置的归一化（mm）
 
 
 def to_real(team, m):
@@ -65,8 +67,7 @@ def _freshness(sim, seen_tick):
 
 
 def _robot(team, x, y, level, items, stone, action_time):
-    sgn = -1.0 if team == BLUE else 1.0
-    return [sgn * x / 3, y / 3, level == 2, items.count(BLOCK) / 2, TOP in items, stone,
+    return [x / POS_SCALE, team_side(team) * y / POS_SCALE, level == 2, items.count(BLOCK) / 2, TOP in items, stone,
             action_time / TIME_SCALE]
 
 

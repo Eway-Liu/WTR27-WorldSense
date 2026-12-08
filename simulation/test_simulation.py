@@ -8,11 +8,13 @@ from unittest.mock import Mock
 import numpy as np
 import pygame
 
-from sim_app import (HEIGHT, WIDTH, C_AXES, C_TOWER, C_VISIBLE, POSE_APPLY, Simulation, ViewCam,
-                     camera_button, draw_hud, draw_scene, frustum_polys, move_camera,
-                     pick_camera, pose_field_rect)
+from sim_app import (HEIGHT, WIDTH, C_AXES, C_VISIBLE, POSE_APPLY, TOWER_ALL_EMPTY, Simulation,
+                     ViewCam, camera_button, camera_scene_faces, cycle_tower, draw_hud, draw_scene,
+                     frustum_polys, move_camera, pick_camera, pose_field_rect, tower_button)
 from camera_frame import render_camera_frame
-from sim_field import Box, Camera, Field, Ramp, tower_layers, visible_block_surfaces, visible_points
+from sim_field import (BLUE, RED, RULE_COLORS, TEAM_BLOCK_COLORS, TOP_BLUE, TOP_RED, TOP_SIDE, Box,
+                       Camera, ColoredBox, Field, Ramp, TowerState, field_paint, parse_tower_states,
+                       tower_layers, tower_visibility, visible_block_surfaces, visible_points)
 
 
 def visible_boxes(surfaces):
@@ -26,12 +28,92 @@ class VisibilityTests(unittest.TestCase):
 
     def test_sky_block_is_centered_on_each_middle_block(self):
         for tower in Field().towers:
-            _, middle, sky = [box for _, box in tower_layers(tower)]
+            layers = tower_layers(tower)
+            self.assertEqual([label for label, _ in layers], ["塔基", "中段", "塔顶", "塔顶"])
+            middle = layers[1][1]
+            halves = np.array([box.bounds() for _, box in layers[2:]])
+            sky = np.array([halves[:, 0].min(axis=0), halves[:, 1].max(axis=0)])
             with self.subTest(tower=tower.name):
-                np.testing.assert_allclose(sky.bounds()[1] - sky.bounds()[0], [200, 200, 200])
-                np.testing.assert_allclose(sky.bounds().mean(axis=0)[:2], middle.bounds().mean(axis=0)[:2])
-                self.assertEqual(sky.z0, middle.z1)
-                self.assertEqual(sky.z1, tower.z1)
+                np.testing.assert_allclose(sky[1] - sky[0], [200, 200, 200])
+                np.testing.assert_allclose(sky.mean(axis=0)[:2], middle.bounds().mean(axis=0)[:2])
+                self.assertEqual(sky[0, 2], middle.z1)
+                self.assertEqual(sky[1, 2], tower.z1)
+
+    def test_tower_state_sets_layer_count_and_rule_colors(self):
+        field = Field(tower_states={3: TowerState((RED, BLUE), TOP_RED), 7: TowerState()})
+        towers = {tower.site: tower for tower in field.towers}
+        self.assertEqual(towers[7].z1, towers[7].z0)
+        self.assertEqual(tower_layers(towers[7]), [])
+        layers = tower_layers(towers[3])
+        self.assertEqual([box.color for _, box in layers[:2]], [(223, 34, 34), (50, 0, 255)])
+        upper, lower = sorted((box for _, box in layers[2:]), key=lambda box: -box.z0)
+        self.assertEqual((upper.color, lower.color), ((223, 34, 34), (50, 0, 255)))
+        self.assertEqual(upper.z1 - lower.z0, 200)
+
+        field.set_tower(3, TowerState((BLUE,), TOP_SIDE))
+        tower = next(t for t in field.towers if t.site == 3)
+        base, *halves = [box for _, box in tower_layers(tower)]
+        self.assertEqual(base.color, TEAM_BLOCK_COLORS[BLUE])
+        self.assertEqual(tower.z1 - tower.z0, 350 + 200)
+        self.assertTrue(all(box.z0 == base.z1 and box.z1 == base.z1 + 200 for box in halves))
+        west = max(halves, key=lambda box: box.y0)
+        self.assertEqual(west.color, TEAM_BLOCK_COLORS[RED])
+        self.assertEqual(len(field.blocks()), 8 * 4 + 3)  # 7 号空，3 号为塔基 + 两半塔顶
+        self.assertEqual(tower_visibility(Camera(), towers[7], field)["fraction"], 0.0)
+
+    def test_parse_tower_states(self):
+        states = parse_tower_states("all=RR/b, 3=RB/s, 7=")
+        self.assertEqual(states[0], TowerState((RED, RED), TOP_BLUE))
+        self.assertEqual(states[3], TowerState((RED, BLUE), TOP_SIDE))
+        self.assertEqual(states[7], TowerState())
+        for bad in ("3=RBR", "3=X", "3=R/x", "12=R", "3"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_tower_states(bad)
+
+    def test_cycle_tower_keeps_build_order(self):
+        state = TowerState()
+        self.assertEqual(cycle_tower(state, 1), state)  # 没有塔基不能放中段
+        state = cycle_tower(state, 0)
+        self.assertEqual(state.blocks, (RED,))
+        state = cycle_tower(cycle_tower(state, 1), 1)
+        self.assertEqual(state.blocks, (RED, BLUE))
+        self.assertEqual(cycle_tower(state, 0).blocks, (BLUE, BLUE))
+        self.assertEqual(cycle_tower(cycle_tower(state, 0), 0).blocks, ())
+        tops = [state.top]
+        for _ in range(4):
+            state = cycle_tower(state, 2)
+            tops.append(state.top)
+        self.assertEqual(tops, [None, TOP_RED, TOP_BLUE, TOP_SIDE, None])
+
+    def test_central_pedestal_and_stone_pedestal_block_sight(self):
+        field = Field()
+        camera = Camera(x=0, y=-700, height=400, ground_z=900, yaw_deg=90, pitch_deg=20)
+        behind = np.array([[0, 700, 1300], [0, 700, 2300]])  # 视线在基座顶 1700 以上越过
+        self.assertEqual(visible_points(camera, behind, field.occluders).tolist(), [False, True])
+        stone = Camera(x=4250, y=-1000, height=300, ground_z=0, yaw_deg=90)
+        self.assertEqual(visible_points(stone, [[4250, 1000, 300], [4250, 1000, 900]],
+                                        field.occluders).tolist(), [False, True])
+
+    def test_l1_fence_blocks_low_sight_except_at_the_transfer_zone(self):
+        field = Field()
+        for x, expected in ((-1300, True), (0, False), (2000, False)):
+            with self.subTest(x=x):
+                camera = Camera(x=x, y=3500, height=30, ground_z=600, yaw_deg=-90)
+                self.assertEqual(visible_points(camera, [[x, 2500, 630]], field.occluders).tolist(),
+                                 [expected])
+
+    def test_scene_uses_rule_colors(self):
+        field = Field()
+        solids, decals = field_paint(field)
+        decal_colors = {color for _, color, _ in decals}
+        for name in ("地面区(红)", "地面区(蓝)", "L1 区(红)", "L1 区(蓝)", "建塔处", "启动/重试区(红)",
+                     "储存区(蓝)", "L1 公共区", "L1 重试区(蓝)"):
+            self.assertIn(RULE_COLORS[name], decal_colors, name)
+        self.assertEqual(sum(1 for _, color, _ in decals if color == RULE_COLORS["建塔处"]), 10)
+        self.assertIn((field.obstacles[0], RULE_COLORS["中央基座"]), solids)
+        colors = {color for _, color in camera_scene_faces(field, field.blocks())}
+        self.assertIn(TEAM_BLOCK_COLORS[RED], colors)
+        self.assertIn(TEAM_BLOCK_COLORS[BLUE], colors)
 
     def test_rule_towers_are_placed_on_both_platforms(self):
         field = Field()
@@ -106,7 +188,7 @@ class VisibilityTests(unittest.TestCase):
 
     def test_partly_occluded_face_preserves_hidden_region_color(self):
         camera = Camera(x=0, y=0, height=1100, ground_z=0, yaw_deg=0, near=10)
-        target = Box("target", 100, 120, -20, 20, 1080, 1120)
+        target = ColoredBox("target", 100, 120, -20, 20, 1080, 1120, color=(150, 120, 90))
         blocker = Box("blocker", 50, 60, -20, 0, 1080, 1120)
         visible = visible_block_surfaces(camera, [target], (blocker,))
         self.assertEqual(list(visible), [(target, 4)])
@@ -116,10 +198,12 @@ class VisibilityTests(unittest.TestCase):
 
         view = ViewCam(np.array([110., 0., 1100.]), distance=300, azimuth_deg=180, elevation_deg=0)
         surface = pygame.Surface((WIDTH, HEIGHT))
-        draw_scene(surface, view, Field(), {}, [target], visible, None, None)
+        field = Field()
+        field.obstacles = ()  # 这里只看方块本身，去掉中央基座
+        draw_scene(surface, view, field, {}, [target], visible, None, None)
         pixels, _ = view.project([[100, -10, 1100], [100, 10, 1100]])
         shade = 0.73
-        hidden_color = tuple(round(channel * shade) for channel in C_TOWER[0])
+        hidden_color = tuple(round(channel * shade) for channel in target.color)
         visible_color = tuple(round(channel * shade) for channel in C_VISIBLE)
         self.assertEqual(surface.get_at(tuple(pixels[0].astype(int)))[:3], hidden_color)
         self.assertEqual(surface.get_at(tuple(pixels[1].astype(int)))[:3], visible_color)
@@ -382,6 +466,7 @@ class CameraControlsTests(unittest.TestCase):
     def test_visibility_union_updates_on_pose_changes_and_removal(self):
         north = Box("north", 1800, 2000, -20, 20, 1100, 1200)
         south = Box("south", -2000, -1800, -20, 20, 1100, 1200)
+        self.sim.field.obstacles = ()  # 相机放在原点，去掉中央基座
         self.sim.blocks = [north, south]
         self.sim.cameras[1] = Camera(x=0, y=0, yaw_deg=0)
         self.assertEqual(visible_boxes(self.sim.visible_union()), {north})
@@ -396,6 +481,7 @@ class CameraControlsTests(unittest.TestCase):
 
     def test_two_cameras_keep_both_visible_patches_on_the_same_face(self):
         target = Box("target", 100, 120, -20, 20, 1090, 1110)
+        self.sim.field.obstacles = ()  # 相机放在原点，去掉中央基座
         self.sim.blocks = [target]
         self.sim.cameras = {
             slot: Camera(x=0, y=0, yaw_deg=yaw, fov_v_deg=2, aspect=1, near=10)
@@ -409,3 +495,22 @@ class CameraControlsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TowerPanelTests(unittest.TestCase):
+    def test_clicking_tower_buttons_changes_the_scene(self):
+        sim = Simulation(Field(), 1, None)
+        before = len(sim.blocks)
+        click = lambda rect: sim.handle_event(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1,
+                                                                 pos=rect.center), 0)
+        click(tower_button(3, 2))
+        self.assertEqual(sim.field.tower_states[3].top, TOP_BLUE)  # 默认红面朝上
+        self.assertEqual(sim.selected, 1)  # 点面板不影响相机选择
+        click(tower_button(3, 0))
+        self.assertEqual(sim.field.tower_states[3].blocks, (BLUE, RED))
+        click(tower_button(3, 0))
+        self.assertEqual(sim.field.tower_states[3].blocks, ())
+        self.assertEqual(len(sim.blocks), before - 2)
+        click(TOWER_ALL_EMPTY)
+        self.assertEqual(sim.blocks, [])
+        self.assertIsNone(sim.preview_key)

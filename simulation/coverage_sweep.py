@@ -27,9 +27,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from sim_field import Field, Camera, tower_union_visibility
+from worldsense.fonts import MPL_FONTS
 
-plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "PingFang SC", "Noto Sans CJK JP",
-                                 "WenQuanYi Micro Hei", "Droid Sans Fallback", "DejaVu Sans"]
+plt.rcParams["font.sans-serif"] = MPL_FONTS
 plt.rcParams["axes.unicode_minus"] = False
 
 #: 默认对比的三套配置：(标签, [(高度 mm, 俯仰角 °), ...], 颜色)
@@ -99,7 +99,7 @@ def main(argv=None) -> int:
     csv_path = out_dir / "coverage.csv"
     with open(csv_path, "w", newline="", encoding="utf-8-sig") as fh:
         writer = csv.writer(fh, lineterminator="\n")
-        writer.writerow(["配置", "距离_m", "总体可见", "土块1", "土块2", "天空块"])
+        writer.writerow(["配置", "距离_m", "总体可见", "塔基", "中段", "塔顶"])
         for label, rows in table.items():
             for dist_m, row in zip(distances, rows):
                 writer.writerow([label, f"{dist_m:.2f}", row["fraction"],

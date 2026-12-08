@@ -9,12 +9,14 @@
     z   向上（地面 z=0）
 原点取场地中心，与任务规划用的坐标一致。
 
-场地参数来源：`../rules_v3/规则V3.md` 第 2 章术语表
+场地参数来源：`../规则V3.md` 第 2 章术语表、附录 1（颜色）和附录 3（尺寸）
     地面区域   11000 × 11000
-    第1层 L1   6000 × 6000，高出地面 600
+    第1层 L1   6000 × 6000，高出地面 600，四周 50 厚、50 高围栏（传递区处开口）
     第2层 L2   3000 × 3000，高出 L1 300（即离地 900）
-    建造位     500 × 500，L1 六处、L2 四处（V3 附录 3）
-    塔         2 × 土块(350) + 1 × 天空块(200) = 900 高
+    建造位     500 × 500，L1 六处、L2 四处，编号见 worldsense/field_layout.py
+    塔         塔基(350) + 中段(350) + 塔顶(200)，每层可为空，颜色可选
+    中央基座   L2 中央，∅270，高 800
+    五色石基座 地面第二公共区中央，∅270，高 500
 
 相机约定
 --------
@@ -37,7 +39,7 @@ PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from field_layout import BUILD_SITE_HALF_MM, TOWER_SITE_CENTERS_MM
+from worldsense.field import BLUE, PEDESTAL_HEIGHT, PEDESTAL_R, RED, SITE, SITES
 
 # --------------------------------------------------------------------------- #
 # 规则书里的场地常量（mm）
@@ -51,10 +53,42 @@ APPROACH_WIDTH = 1000.0
 RAMP_LENGTH = 3500.0
 STEP_DEPTH = 300.0
 STEP_HEIGHT = 150.0
-BUILD_BOX_SIZE = 2 * BUILD_SITE_HALF_MM
+BUILD_BOX_SIZE = SITE
 BLOCK_SOIL = 350.0
 BLOCK_SKY = 200.0
 TOWER_HEIGHT = 2 * BLOCK_SOIL + BLOCK_SKY      # 900
+FIELD_HALF = GROUND_SIZE / 2
+FENCE_THICKNESS = 50.0
+L1_FENCE_HEIGHT = 50.0
+CENTRAL_PEDESTAL_HEIGHT = PEDESTAL_HEIGHT       # 800
+STONE_PEDESTAL_HEIGHT = 500.0
+PEDESTAL_DIAMETER = 2 * PEDESTAL_R              # 270
+PUBLIC_ZONE_CENTER_X = (L1_SIZE / 2 + FIELD_HALF) / 2   # 地面公共区居中于场地围栏和 L1 之间
+DECAL_LIFT = 0.5   # 地面标线抬高的距离，避免与台面深度冲突
+
+# 规则附录 1 的颜色（R, G, B）
+RULE_COLORS = {
+    "地面区(红)": (240, 210, 210), "地面区(蓝)": (170, 210, 230),
+    "地面公共区": (245, 240, 200), "地面公共区(空)": (190, 190, 185),
+    "启动/重试区(红)": (223, 34, 34), "启动/重试区(蓝)": (50, 0, 255),
+    "储存区(红)": (245, 170, 60), "储存区(蓝)": (60, 170, 245),
+    "五色石基座": (100, 62, 0),
+    "阶梯(红)": (235, 180, 160), "阶梯(蓝)": (150, 215, 220),
+    "坡道(红)": (200, 150, 140), "坡道(蓝)": (130, 180, 200),
+    "L1 区(红)": (235, 180, 160), "L1 区(蓝)": (150, 215, 220),
+    "建塔处": (40, 100, 50), "L1 公共区": (245, 240, 200),
+    "传递区(红)": (245, 170, 60), "传递区(蓝)": (60, 170, 245),
+    "L1 重试区(红)": (223, 34, 34), "L1 重试区(蓝)": (50, 0, 255),
+    "L1 围栏": (190, 190, 185), "L2 区": (190, 190, 185), "中央基座": (100, 62, 0),
+    "塔基/中段(红)": (223, 34, 34), "塔基/中段(蓝)": (50, 0, 255),
+}
+TEAM_BLOCK_COLORS = {RED: RULE_COLORS["塔基/中段(红)"], BLUE: RULE_COLORS["塔基/中段(蓝)"]}
+TEAM_LETTERS = {RED: "红", BLUE: "蓝"}
+
+# 塔顶朝向：红面朝上、蓝面朝上、侧面朝上（半红半蓝，两队都不得分）
+TOP_RED, TOP_BLUE, TOP_SIDE = "red", "blue", "side"
+TOP_STATES = (TOP_RED, TOP_BLUE, TOP_SIDE)
+TOP_LABELS = {None: "无", TOP_RED: "红面朝上", TOP_BLUE: "蓝面朝上", TOP_SIDE: "侧面朝上"}
 
 #: D435i 彩色相机（1280×720）的垂直视场角（度）
 DEFAULT_FOV_V = 42.7
@@ -101,6 +135,10 @@ class Box:
     def top_at(self, x: float, y: float) -> float:
         return self.z1
 
+    def extra_planes(self) -> tuple:
+        """包围盒之外的约束平面 ``n·p <= h``，非长方体的凸形状用来裁剪射线。"""
+        return ()
+
     def sample_points(self, grid: int = 0) -> np.ndarray:
         """用于可见性判定的采样点。
 
@@ -120,13 +158,9 @@ class Box:
 
         us = (np.arange(grid) + 0.5) / grid
         pts = []
-
-        def lin(a, b):
-            return a + (b - a) * us
-
         for u in us:
             for v in us:
-                pts.append((lin(self.x0, self.x1)[0] * 0 + self.x0 + (self.x1 - self.x0) * u,
+                pts.append((self.x0 + (self.x1 - self.x0) * u,
                             self.y0 + (self.y1 - self.y0) * v, self.z0))
                 pts.append((self.x0 + (self.x1 - self.x0) * u,
                             self.y0 + (self.y1 - self.y0) * v, self.z1))
@@ -157,6 +191,113 @@ class Ramp(Box):
         points[4:, 2] = self.z0
         return points
 
+    def extra_planes(self) -> tuple:
+        return ((np.array([self.slope, 0.0, 1.0]), self.z1 + self.x0 * self.slope),)
+
+
+@dataclass(frozen=True)
+class Prism(Box):
+    """竖直的正多棱柱，内接于包围盒，用来近似圆柱形基座。"""
+
+    sides: int = 16
+
+    def _polygon(self) -> np.ndarray:
+        cx, cy = (self.x0 + self.x1) / 2, (self.y0 + self.y1) / 2
+        radius = (self.x1 - self.x0) / 2
+        angles = np.arange(self.sides) * 2 * math.pi / self.sides
+        return np.column_stack([cx + radius * np.cos(angles), cy + radius * np.sin(angles)])
+
+    def corners(self) -> np.ndarray:
+        ring = self._polygon()
+        low = np.column_stack([ring, np.full(len(ring), self.z0)])
+        high = np.column_stack([ring, np.full(len(ring), self.z1)])
+        return np.vstack([low, high])
+
+    def faces(self) -> list[np.ndarray]:
+        points, n = self.corners(), self.sides
+        sides = [points[[i, (i + 1) % n, n + (i + 1) % n, n + i]] for i in range(n)]
+        return [points[n:], points[:n][::-1], *sides]
+
+    def extra_planes(self) -> tuple:
+        cx, cy = (self.x0 + self.x1) / 2, (self.y0 + self.y1) / 2
+        apothem = (self.x1 - self.x0) / 2 * math.cos(math.pi / self.sides)
+        planes = []
+        for i in range(self.sides):
+            angle = (i + 0.5) * 2 * math.pi / self.sides
+            normal = np.array([math.cos(angle), math.sin(angle), 0.0])
+            planes.append((normal, apothem + normal[0] * cx + normal[1] * cy))
+        return tuple(planes)
+
+
+@dataclass(frozen=True)
+class ColoredBox(Box):
+    """带颜色的方块（塔基、中段或半个塔顶）。``label`` 为层名。"""
+
+    color: tuple[int, int, int] = (0, 0, 0)
+    label: str = ""
+
+
+@dataclass(frozen=True)
+class TowerState:
+    """一个建塔处的状态：``blocks`` 自下而上为塔基、中段的队伍（RED/BLUE，最多 2 个），
+    ``top`` 为塔顶朝向（None 或 TOP_STATES 之一），塔顶放在已有方块的最上面。"""
+
+    blocks: tuple[int, ...] = ()
+    top: str | None = None
+
+    def __post_init__(self):
+        if len(self.blocks) > 2 or any(team not in (RED, BLUE) for team in self.blocks):
+            raise ValueError(f"塔基/中段最多两个，且只能是红或蓝：{self.blocks}")
+        if self.top is not None and self.top not in TOP_STATES:
+            raise ValueError(f"塔顶朝向只能是 {TOP_STATES}：{self.top}")
+
+    @property
+    def height(self) -> float:
+        return len(self.blocks) * BLOCK_SOIL + (BLOCK_SKY if self.top else 0.0)
+
+    def describe(self) -> str:
+        blocks = "".join(TEAM_LETTERS[team] for team in self.blocks) or "空"
+        return blocks + (f" + 塔顶{TOP_LABELS[self.top]}" if self.top else "")
+
+
+@dataclass(frozen=True)
+class TowerBox(Box):
+    """一个建塔处的整塔包围盒。空塔位高度为 0。"""
+
+    site: int = -1
+    state: TowerState = TowerState()
+
+
+def default_tower_state(site) -> TowerState:
+    """满塔：专属区用本队颜色，公共区按西红东蓝、北红南蓝着色。"""
+    if site.owner is not None:
+        team = site.owner
+    elif site.level == 2:
+        team = RED if site.y > 0 else BLUE
+    else:
+        team = RED if site.x > 0 else BLUE
+    return TowerState((team, team), TOP_RED if team == RED else TOP_BLUE)
+
+
+def parse_tower_states(text: str) -> dict[int, TowerState]:
+    """解析 ``"3=RB/r,7=R,0=,all=RR/b"``：大写 R/B 为自下而上的塔基、中段，
+    ``/`` 后小写 r/b/s 为塔顶红面朝上、蓝面朝上、侧面朝上；``=`` 后留空为空塔位。"""
+    teams = {"R": RED, "B": BLUE}
+    tops = {"r": TOP_RED, "b": TOP_BLUE, "s": TOP_SIDE}
+    states: dict[int, TowerState] = {}
+    for item in filter(None, (part.strip() for part in text.split(","))):
+        key, sep, spec = item.partition("=")
+        blocks, _, top = spec.strip().partition("/")
+        if not sep or any(c not in teams for c in blocks) or (top and top not in tops):
+            raise ValueError(f"无法解析塔状态 {item!r}")
+        state = TowerState(tuple(teams[c] for c in blocks), tops.get(top) if top else None)
+        ids = [site.id for site in SITES] if key.strip() == "all" else [int(key)]
+        for site_id in ids:
+            if not 0 <= site_id < len(SITES):
+                raise ValueError(f"没有 {site_id} 号建塔处")
+            states[site_id] = state
+    return states
+
 
 @dataclass(frozen=True)
 class Approach:
@@ -181,8 +322,9 @@ class Field:
     l2: Box = field(default_factory=lambda: Box(
         "L2", -L2_SIZE / 2, L2_SIZE / 2, -L2_SIZE / 2, L2_SIZE / 2,
         L1_TOP_Z, L2_TOP_Z))
-    towers: list[Box] = field(default_factory=list)
+    tower_states: dict[int, TowerState] = field(default_factory=dict)
     approaches: tuple[Approach, ...] = field(init=False)
+    obstacles: tuple[Box, ...] = field(init=False)
 
     def __post_init__(self):
         # V3 附录 3：楼梯南端距 L1 南边 300 mm，依次向北连接传递区和坡道。
@@ -199,29 +341,72 @@ class Field:
             ramp = Ramp(f"{team}坡道", ramp_start, ramp_start + RAMP_LENGTH, y0, y1, 0.0, self.l1.z1)
             approaches.append(Approach(ramp, transfer, steps))
         self.approaches = tuple(approaches)
-        if not self.towers:
-            half_block = BLOCK_SOIL / 2
-            for site_id, (x, y) in self.build_positions().items():
-                platform = self.platform_at(x, y)
-                self.towers.append(Box(f"{platform.name} #{site_id}", x - half_block, x + half_block,
-                                       y - half_block, y + half_block, platform.z1,
-                                       platform.z1 + TOWER_HEIGHT))
+        self.obstacles = (self._pedestal("中央基座", 0.0, 0.0, self.l2.z1, CENTRAL_PEDESTAL_HEIGHT),
+                          self._pedestal("五色石基座", PUBLIC_ZONE_CENTER_X, 0.0, 0.0,
+                                         STONE_PEDESTAL_HEIGHT),
+                          *self._l1_fence())
+        self.tower_states = {site.id: self.tower_states.get(site.id, default_tower_state(site))
+                             for site in SITES}
+
+    @staticmethod
+    def _pedestal(name, x, y, z0, height) -> Prism:
+        r = PEDESTAL_DIAMETER / 2
+        return Prism(name, x - r, x + r, y - r, y + r, z0, z0 + height)
+
+    def _l1_fence(self) -> list[Box]:
+        """L1 外围 50 厚、50 高的围栏，含在 6000 内；东西两侧在传递区处开口。"""
+        h, t = L1_SIZE / 2, FENCE_THICKNESS
+        z0, z1 = self.l1.z1, self.l1.z1 + L1_FENCE_HEIGHT
+        transfer = self.approaches[0].transfer
+        walls = [Box("L1 围栏 北", h - t, h, -h, h, z0, z1), Box("L1 围栏 南", -h, -h + t, -h, h, z0, z1)]
+        for side, y0, y1 in (("西", h - t, h), ("东", -h, -h + t)):
+            walls += [Box(f"L1 围栏 {side}南", -h + t, transfer.x0, y0, y1, z0, z1),
+                      Box(f"L1 围栏 {side}北", transfer.x1, h - t, y0, y1, z0, z1)]
+        return walls
 
     @staticmethod
     def build_positions() -> dict[int, tuple[float, float]]:
         """返回场地塔位编号和对应的 (X, Y) 中心。"""
-        return {site_id: (x, y) for site_id, x, y in TOWER_SITE_CENTERS_MM}
+        return {site.id: (site.x, site.y) for site in SITES}
+
+    def set_tower(self, site_id: int, state: TowerState):
+        if site_id not in self.tower_states:
+            raise ValueError(f"没有 {site_id} 号建塔处")
+        self.tower_states[site_id] = state
+
+    @property
+    def towers(self) -> list[TowerBox]:
+        """每个建塔处一个包围盒（按编号），高度随塔的状态变化。"""
+        half_block = BLOCK_SOIL / 2
+        towers = []
+        for site_id, (x, y) in self.build_positions().items():
+            platform = self.platform_at(x, y)
+            state = self.tower_states[site_id]
+            towers.append(TowerBox(f"{platform.name} #{site_id}", x - half_block, x + half_block,
+                                   y - half_block, y + half_block, platform.z1,
+                                   platform.z1 + state.height, site=site_id, state=state))
+        return towers
+
+    def blocks(self) -> list[ColoredBox]:
+        """所有塔的全部方块（塔顶拆成红、蓝两半）。"""
+        return [layer for tower in self.towers for _, layer in tower_layers(tower)]
 
     def platform_at(self, x: float, y: float) -> Box:
         """按平面位置选最高的表面；场地平台外以地面为基准。"""
-        surfaces = (shape for shape in self.occluders
+        surfaces = (shape for shape in self.terrain
                     if shape.x0 <= x <= shape.x1 and shape.y0 <= y <= shape.y1)
         return max(surfaces, key=lambda shape: shape.top_at(x, y), default=self.ground)
 
     @property
-    def occluders(self) -> tuple[Box, ...]:
+    def terrain(self) -> tuple[Box, ...]:
+        """可以站立的台面：L2、L1 和两侧过渡设施。"""
         return (self.l2, self.l1, *(shape for approach in self.approaches
                                     for shape in (approach.transfer, approach.ramp, *approach.steps)))
+
+    @property
+    def occluders(self) -> tuple[Box, ...]:
+        """遮挡视线的场地结构：台面、过渡设施、基座和 L1 围栏（不含塔）。"""
+        return (*self.terrain, *self.obstacles)
 
     def reference_tower(self) -> Box:
         """默认相机和覆盖率扫描使用 L2 西北角的塔。"""
@@ -231,7 +416,7 @@ class Field:
         """返回 ``(名字, 距离, Box)``：离给定点最近的塔。"""
         p = np.asarray(point, np.float64)[:2]
         best = None
-        for tower in self.towers:
+        for tower in self.towers:  # 空塔位也参与，便于把相机对准空建塔处
             c = np.array([(tower.x0 + tower.x1) / 2, (tower.y0 + tower.y1) / 2])
             d = float(np.hypot(*(c - p)))
             if best is None or d < best[1]:
@@ -340,11 +525,68 @@ class Camera:
         ])
 
 
+def _rect(x0, x1, y0, y1, z) -> np.ndarray:
+    return np.array([(x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z)], np.float64)
+
+
+def field_paint(field: Field):
+    """按规则附录 1 给场地着色。
+
+    返回 ``(solids, decals)``：``solids`` 为 ``[(形状, 颜色)]``，即台面、过渡设施、基座和围栏的整体颜色；
+    ``decals`` 为 ``[(多边形, 颜色, 所在形状)]``，即画在地面、L1、L2 顶面上的分区，
+    多边形略高于所在表面以免深度冲突。
+    """
+    c = RULE_COLORS
+    solids = [(field.l1, c["L1 围栏"]), (field.l2, c["L2 区"])]
+    for approach, team in zip(field.approaches, ("红", "蓝")):
+        solids.append((approach.ramp, c[f"坡道({team})"]))
+        solids.append((approach.transfer, c[f"传递区({team})"]))
+        solids.extend((step, c[f"阶梯({team})"]) for step in approach.steps)
+    for shape in field.obstacles:
+        solids.append((shape, c[shape.name] if shape.name in c else c["L1 围栏"]))
+
+    decals = []
+    ground, l1, l2 = field.ground, field.l1, field.l2
+    fh, lh = FIELD_HALF, L1_SIZE / 2
+    # 两层：半场底色抬高 DECAL_LIFT，其上的分区再抬高一次
+    base_g, base_1 = ground.z1 + DECAL_LIFT, l1.z1 + DECAL_LIFT
+    zg, z1, z2 = base_g + DECAL_LIFT, base_1 + DECAL_LIFT, l2.z1 + DECAL_LIFT
+    pub = PUBLIC_ZONE_CENTER_X
+    decals += [(_rect(-fh, fh, 0, fh, base_g), c["地面区(红)"], ground),
+               (_rect(-fh, fh, -fh, 0, base_g), c["地面区(蓝)"], ground),
+               (_rect(-pub - 600, -pub + 600, -600, 600, zg), c["地面公共区"], ground),
+               (_rect(pub - 500, pub + 500, -500, 500, zg), c["地面公共区(空)"], ground)]
+    for sign, team in ((1, "红"), (-1, "蓝")):
+        # 启动/重试区：西南、东南角各两块 700 × 700，间隔 100
+        for y0 in (fh - 700, fh - 1500):
+            ys = sorted((sign * y0, sign * (y0 + 700)))
+            decals.append((_rect(-fh, -fh + 700, *ys, zg), c[f"启动/重试区({team})"], ground))
+        # 储存区：西北、东北角 1000（X）× 2000（Y）
+        ys = sorted((sign * (fh - 2000), sign * fh))
+        decals.append((_rect(fh - 1000, fh, *ys, zg), c[f"储存区({team})"], ground))
+        ys = sorted((0, sign * lh))
+        decals.append((_rect(-lh, lh, *ys, base_1), c[f"L1 区({team})"], l1))
+        # L1 重试区：北侧 700 × 700，与角上建塔处间隔 270
+        inner = lh - FENCE_THICKNESS
+        edge = inner - BUILD_BOX_SIZE - 270
+        ys = sorted((sign * edge, sign * (edge - 700)))
+        decals.append((_rect(inner - 700, inner, *ys, z1), c[f"L1 重试区({team})"], l1))
+    for sign in (1, -1):  # L1 公共区：南北两块 1000（Y）× 750（X）
+        xs = sorted((sign * (lh - FENCE_THICKNESS - 750), sign * (lh - FENCE_THICKNESS)))
+        decals.append((_rect(*xs, -500, 500, z1), c["L1 公共区"], l1))
+    half = BUILD_BOX_SIZE / 2
+    for site in SITES:
+        support, z = (l2, z2) if site.level == 2 else (l1, z1)
+        decals.append((_rect(site.x - half, site.x + half, site.y - half, site.y + half, z),
+                       c["建塔处"], support))
+    return solids, decals
+
+
 def _ray_box_hit(origin: np.ndarray, direction: np.ndarray, box: Box,
                  t_max: float) -> float | None:
-    """射线与轴对齐盒或坡道的最近交点参数 t（没有交点返回 None）。
+    """射线与轴对齐盒、坡道或棱柱的最近交点参数 t（没有交点返回 None）。
 
-    先求包围盒区间，再按坡面裁剪。``direction`` 需已归一化。
+    先求包围盒区间，再按 ``extra_planes`` 的坡面或侧面裁剪。``direction`` 需已归一化。
     """
     t_near, t_far = -np.inf, np.inf
     lows = np.array([box.x0, box.y0, box.z0], np.float64)
@@ -363,16 +605,16 @@ def _ray_box_hit(origin: np.ndarray, direction: np.ndarray, box: Box,
         t_far = min(t_far, t2)
         if t_near > t_far:
             return None
-    if isinstance(box, Ramp):
-        gap = box.top_at(origin[0], origin[1]) - origin[2]
-        rate = -box.slope * direction[0] - direction[2]
+    for normal, offset in box.extra_planes():
+        gap = offset - normal @ origin
+        rate = normal @ direction
         if abs(rate) < 1e-12:
             if gap < 0:
                 return None
         elif rate > 0:
-            t_near = max(t_near, -gap / rate)
+            t_far = min(t_far, gap / rate)
         else:
-            t_far = min(t_far, -gap / rate)
+            t_near = max(t_near, gap / rate)
     if t_far <= 1e-9 or t_near > min(t_far, t_max):
         return None
     return max(t_near, 0.0)
@@ -408,18 +650,34 @@ def visible_points(camera: Camera, points: np.ndarray, occluders: list,
     return out
 
 
-def tower_layers(tower: Box) -> list[tuple[str, Box]]:
-    """把塔拆成 3 层（土块1 / 土块2 / 天空块）。"""
-    z0 = tower.z0
-    z1, z2 = z0 + BLOCK_SOIL, z0 + 2 * BLOCK_SOIL
+def tower_layers(tower: Box) -> list[tuple[str, ColoredBox]]:
+    """按塔的状态拆成方块：塔基、中段（350）和塔顶（200，拆成红、蓝两半）。
+
+    塔顶按规则是"顶面、底面一红一蓝，四个侧面半红半蓝"，等价于被中截面分成红蓝两半的立方体。
+    红面朝上：上半红、下半蓝；蓝面朝上反之；侧面朝上时沿 Y 分成西红、东蓝两半。
+    """
+    state = getattr(tower, "state", None) or TowerState((RED, RED), TOP_RED)
     cx, cy = (tower.x0 + tower.x1) / 2, (tower.y0 + tower.y1) / 2
-    half_sky = BLOCK_SKY / 2
-    return [
-        ("土块1", Box(f"{tower.name}-0", tower.x0, tower.x1, tower.y0, tower.y1, z0, z1)),
-        ("土块2", Box(f"{tower.name}-1", tower.x0, tower.x1, tower.y0, tower.y1, z1, z2)),
-        ("天空块", Box(f"{tower.name}-2", cx - half_sky, cx + half_sky,
-                    cy - half_sky, cy + half_sky, z2, z2 + BLOCK_SKY)),
-    ]
+    half, half_sky = BLOCK_SOIL / 2, BLOCK_SKY / 2
+    z = tower.z0
+    layers = []
+    for label, team in zip(("塔基", "中段"), state.blocks):
+        layers.append((label, ColoredBox(f"{tower.name}-{label}", cx - half, cx + half, cy - half,
+                                         cy + half, z, z + BLOCK_SOIL, TEAM_BLOCK_COLORS[team], label)))
+        z += BLOCK_SOIL
+    if state.top is not None:
+        x0, x1, y0, y1 = cx - half_sky, cx + half_sky, cy - half_sky, cy + half_sky
+        red, blue = TEAM_BLOCK_COLORS[RED], TEAM_BLOCK_COLORS[BLUE]
+        if state.top == TOP_SIDE:
+            halves = ((red, (x0, x1, cy, y1, z, z + BLOCK_SKY)), (blue, (x0, x1, y0, cy, z, z + BLOCK_SKY)))
+        else:
+            up, down = (red, blue) if state.top == TOP_RED else (blue, red)
+            halves = ((up, (x0, x1, y0, y1, z + half_sky, z + BLOCK_SKY)),
+                      (down, (x0, x1, y0, y1, z, z + half_sky)))
+        for color, bounds in halves:
+            part = "红" if color == red else "蓝"
+            layers.append(("塔顶", ColoredBox(f"{tower.name}-塔顶{part}", *bounds, color, "塔顶")))
+    return layers
 
 
 def clip_polygon(polygon: np.ndarray, distances: np.ndarray) -> np.ndarray:
@@ -491,11 +749,12 @@ def _box_shadow(bounds: np.ndarray, origin: np.ndarray, rotation: np.ndarray) ->
     return _convex_hull(vertices[:, :2] / vertices[:, 2, None])
 
 
-def _ramp_shadow(ramp: Ramp, axis: int, side: int, boundary: float,
-                 origin: np.ndarray, rotation: np.ndarray) -> np.ndarray:
+def _polyhedron_shadow(shape: Box, axis: int, side: int, boundary: float,
+                       origin: np.ndarray, rotation: np.ndarray) -> np.ndarray:
+    """凸多面体（坡道、棱柱）在目标面靠相机一侧部分的投影轮廓。"""
     portions = []
     sign = 1 if side else -1
-    for face in ramp.faces():
+    for face in shape.faces():
         before_target = clip_polygon(face, sign * (face[:, axis] - boundary))
         local = (before_target - origin) @ rotation
         front = clip_polygon(local, local[:, 2] - 1e-3)
@@ -556,8 +815,8 @@ def visible_block_surfaces(camera: Camera, blocks: list[Box],
                     near_part[1, axis] = min(near_part[1, axis], boundary)
                 if near_part[0, axis] >= near_part[1, axis]:
                     continue
-                if isinstance(blocker, Ramp):
-                    shadow = _ramp_shadow(blocker, axis, side, boundary, origin, rotation)
+                if isinstance(blocker, (Ramp, Prism)):
+                    shadow = _polyhedron_shadow(blocker, axis, side, boundary, origin, rotation)
                 else:
                     shadow = _box_shadow(near_part, origin, rotation)
                 if (len(shadow) < 3 or np.any(shadow.max(axis=0) <= image_min)
@@ -587,8 +846,16 @@ def tower_point_masks(camera: Camera, tower: Box, field: Field,
     多台相机求**并集**时必须用这个：``pi`` 与 ``pj`` 各自漏掉的是不同部位，
     按"每层比例取 max"会把并集算小（实测差 12 个百分点）。
     """
-    return {name: visible_points(camera, layer.sample_points(grid), field.occluders)
-            for name, layer in tower_layers(tower)}
+    parts: dict[str, list[Box]] = {}
+    for name, layer in tower_layers(tower):
+        parts.setdefault(name, []).append(layer)
+    masks = {}
+    for name, boxes in parts.items():
+        # 塔顶的红蓝两半按整块采样，与塔基、中段的采样点数一致
+        bounds = np.array([box.bounds() for box in boxes])
+        whole = Box(name, *np.ravel(np.column_stack([bounds[:, 0].min(axis=0), bounds[:, 1].max(axis=0)])))
+        masks[name] = visible_points(camera, whole.sample_points(grid), field.occluders)
+    return masks
 
 
 def tower_visibility(camera: Camera, tower: Box, field: Field, grid: int = 0) -> dict:
@@ -615,6 +882,8 @@ def tower_union_visibility(cameras: list[Camera], tower: Box, field: Field,
         return {"fraction": 0.0, "by_layer": {}, "points": 0, "in_frame": 0}
     masks = [tower_point_masks(cam, tower, field, grid) for cam in cameras]
     keys = list(masks[0])
+    if not keys:
+        return {"fraction": 0.0, "by_layer": {}, "points": 0, "in_frame": 0}
     union = {k: np.any([m[k] for m in masks], axis=0) for k in keys}
     total_hit = int(sum(int(u.sum()) for u in union.values()))
     total_pts = int(sum(len(u) for u in union.values()))

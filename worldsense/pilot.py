@@ -7,7 +7,7 @@ import heapq
 import math
 import random
 
-from .field import BLUE, PEDESTAL, SITES, TRANSFER, legal
+from .field import PEDESTAL, SITES, TRANSFER, legal, team_side
 from .sim import BLOCK, TOP, Command
 
 N_SITES = len(SITES)
@@ -87,63 +87,59 @@ def mask(sim, team, view=None):
 
 # ---------- 导航 ----------
 
-def _side(team):
-    return 1 if team == BLUE else -1
-
-
 def stands(sim, team, a):
     """执行原子动作 a 时可以站的位置 [(level, x, y)]。"""
-    m, rad, reach = _side(team), sim.cfg.robot_radius, sim.cfg.reach
+    m, rad, reach = team_side(team), sim.cfg.robot_radius, sim.cfg.reach
     if a[0] in ("pick", "pick_stone"):
         tx, ty = TRANSFER[team]
-        return [(1, tx - m * 0.45, ty)]
+        return [(1, tx, ty - m * 450)]
     if a[0] == "stone":
-        return [(2, 0.6, 0.0), (2, -0.6, 0.0), (2, 0.0, 0.6), (2, 0.0, -0.6)]
+        return [(2, 0.0, -600.0), (2, 0.0, 600.0), (2, 600.0, 0.0), (2, -600.0, 0.0)]
     s = SITES[a[1]]
     sx, sy = math.copysign(1, s.x), math.copysign(1, s.y)
     if s.level == 1:
-        cands = [(1, sx * 2.2, sy * 2.2)] if s.owner is not None else [(1, m * 0.6, sy * 2.55)]
+        cands = [(1, sx * 2200, sy * 2200)] if s.owner is not None else [(1, sx * 2550, m * 600)]
     else:
-        cands = [(2, sx * 0.65, sy * 1.1), (2, sx * 1.1, sy * 0.65)]
+        cands = [(2, sx * 1100, sy * 650), (2, sx * 650, sy * 1100)]
         if a[0] == "place":  # 塔基/中段可以站在 L1 上放进 L2 建塔处
-            cands += [(1, sx * 1.9, sy * 1.25), (1, sx * 1.25, sy * 1.9)]
+            cands += [(1, sx * 1250, sy * 1900), (1, sx * 1900, sy * 1250)]
     return [(lv, x, y) for lv, x, y in cands if legal(team, lv, x, y, rad)
             and math.hypot(x - s.x, y - s.y) <= reach]
 
 
 def links(team):
     """上下 L2 的位置对 [((x1, y1) 在 L1, (x2, y2) 在 L2)]。"""
-    m = _side(team)
-    return ([((m * 1.9, y), (m * 1.15, y)) for y in (-0.6, 0.0, 0.6)]
-            + [((m * 0.5, s * 1.9), (m * 0.5, s * 1.15)) for s in (-1, 1)])
+    m = team_side(team)
+    return ([((x, m * 1900), (x, m * 1150)) for x in (-600.0, 0.0, 600.0)]
+            + [((s * 1900, m * 500), (s * 1150, m * 500)) for s in (-1, 1)])
 
 
 def _waypoints(team, level):
     if level == 1:
-        m = _side(team)
-        return [(m * 2.2, 2.2), (m * 2.2, -2.2)]
-    return [(0.6, 0.6), (0.6, -0.6), (-0.6, 0.6), (-0.6, -0.6)]
+        m = team_side(team)
+        return [(2200.0, m * 2200), (-2200.0, m * 2200)]
+    return [(600.0, -600.0), (-600.0, -600.0), (600.0, 600.0), (-600.0, 600.0)]
 
 
 def _los(team, level, a, b, rad, obs):
-    n = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1]) / 0.1))
+    n = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1]) / 100))
     for i in range(1, n + 1):
         x, y = a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n
         if not legal(team, level, x, y, rad):
             return False
-        if obs and math.hypot(x - obs[0], y - obs[1]) < 2 * rad + 0.08:
+        if obs and math.hypot(x - obs[0], y - obs[1]) < 2 * rad + 80:
             return False
     return True
 
 
 def path(team, level, a, b, rad, obs=None):
     """同一层内从 a 到 b 的折线路径（不含 a）。obs 为需要绕开的对方机器人位置。"""
-    rad -= 0.02
+    rad -= 20
     if _los(team, level, a, b, rad, obs):
         return [b]
     nodes = [a, b] + _waypoints(team, level)
     if obs:
-        d = 2 * rad + 0.3
+        d = 2 * rad + 300
         ring = [(obs[0] + d * math.cos(k * math.pi / 4), obs[1] + d * math.sin(k * math.pi / 4))
                 for k in range(8)]
         nodes += [p for p in ring if legal(team, level, p[0], p[1], rad)]
@@ -208,7 +204,7 @@ class Pilot:
         if opponent is not None:
             ox, oy, olv = opponent[:3]
             free = [s for s in cands if olv != s[0]
-                    or math.hypot(ox - s[1], oy - s[2]) >= 2 * c.robot_radius + 0.05]
+                    or math.hypot(ox - s[1], oy - s[2]) >= 2 * c.robot_radius + 50]
         for lv, x, y in free or cands:  # 操作位全被对手占着时也先靠过去
             if lv == r.level:
                 cost, link = math.hypot(x - r.x, y - r.y), None
@@ -300,7 +296,7 @@ class Pilot:
             return Command(action=("climb",))
         dx, dy = x - r.x, y - r.y
         d = math.hypot(dx, dy)
-        if d < 0.02:
+        if d < 20:
             self.route.pop(0)
             if not self.route:
                 self.route = None

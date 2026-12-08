@@ -4,22 +4,20 @@
 空格 上下 L2，P 暂停，回车 重新开始，Esc 退出。
 """
 import math
-import os
 import random
-import sys
-from pathlib import Path
 
 import pygame
 
 from .config import Config
-from .field import BLUE, FENCE, L1_HALF, L2_HALF, PEDESTAL, PEDESTAL_R, RED, SITE, SITES, TRANSFER
+from .field import BLUE, FENCE, L1_HALF, L2_HALF, PEDESTAL, PEDESTAL_R, RED, SITE, SITES, TRANSFER, team_side
+from .fonts import font_path
 from .match import Agent
 from .pilot import WAIT, macro_of, primitive
 from .sim import BLOCK, TOP, Command, Sim
 
 W, H = 1200, 700
-S = 86                      # 像素 / 米
-VX, VY = 4.3, 3.4           # 视野半宽、半高（米）
+S = 0.086                   # 像素 / mm
+VX, VY = 4300, 3400         # 视野东西半宽、南北半高（mm）
 OX, OY = 16, 96
 PANEL_X = OX + int(2 * VX * S) + 20
 
@@ -28,32 +26,16 @@ TEAM_LIGHT = ((240, 150, 140), (140, 170, 245))
 TEAM_NAME = ("红方", "蓝方")
 BG, INK, DIM = (28, 30, 36), (235, 235, 235), (150, 150, 155)
 GOLD = (218, 165, 32)
-FONTS = ("pingfangsc", "hiraginosansgb", "stheitimedium", "microsoftyahei", "simhei",
-         "notosanscjksc", "wenquanyimicrohei", "arialunicodems")
-
-
-def _font_path():
-    if sys.platform == "win32":
-        # Pygame 2.6.1 会把字体注册表里的非字符串值误当成文件名。
-        fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
-        for name in ("msyh.ttc", "simhei.ttf", "simsun.ttc"):
-            path = fonts / name
-            if path.is_file():
-                return str(path)
-        try:
-            return pygame.font.match_font(FONTS)
-        except TypeError:
-            return None
-    return pygame.font.match_font(FONTS)
 
 
 def w2s(x, y):
-    return OX + (x + VX) * S, OY + (VY - y) * S
+    """场地坐标（mm，+X 正北、+Y 正西）-> 屏幕像素，北在上、西在左。"""
+    return OX + (VX - y) * S, OY + (VY - x) * S
 
 
 def wrect(x0, y0, x1, y1):
-    a, b = w2s(min(x0, x1), max(y0, y1))
-    return pygame.Rect(a, b, abs(x1 - x0) * S, abs(y1 - y0) * S)
+    a, b = w2s(max(x0, x1), max(y0, y1))
+    return pygame.Rect(a, b, abs(y1 - y0) * S, abs(x1 - x0) * S)
 
 
 def label(a):
@@ -96,7 +78,8 @@ def options(sim, team):
 
 
 KEY_NAME = {pygame.K_e: "E", pygame.K_r: "R", pygame.K_f: "F", pygame.K_SPACE: "空格"}
-MOVE = {pygame.K_w: (0, 1), pygame.K_s: (0, -1), pygame.K_a: (-1, 0), pygame.K_d: (1, 0)}
+# W/S/A/D = 北/南/西/东，即 +X/−X/+Y/−Y
+MOVE = {pygame.K_w: (1, 0), pygame.K_s: (-1, 0), pygame.K_a: (0, 1), pygame.K_d: (0, -1)}
 
 
 class Human:
@@ -124,7 +107,7 @@ class Game:
         pygame.init()
         pygame.display.set_caption("WTR27-WorldSense demo")
         self.screen = pygame.display.set_mode((W, H))
-        path = _font_path()
+        path = font_path()
         self.fonts = {n: pygame.font.Font(path, n) for n in (14, 17, 22, 40)}
         self.field = self._field()
         self.held = set()
@@ -183,18 +166,19 @@ class Game:
     def _field(self):
         f = pygame.Surface((W, H))
         f.fill(BG)
-        f.fill((70, 52, 52), wrect(-VX, -VY, 0, VY))
-        f.fill((48, 58, 74), wrect(0, -VY, VX, VY))
-        for m, ramp, stair, zone in ((-1, (200, 150, 140), (235, 180, 160), (245, 170, 60)),
-                                     (1, (130, 180, 200), (150, 215, 220), (60, 170, 245))):
-            f.fill(ramp, wrect(m * 3, -0.8, m * 4, 2.7))
-            f.fill(zone, wrect(m * 3, -1.8, m * 4, -0.8))
-            f.fill(stair, wrect(m * 3, -2.7, m * 4, -1.8))
-        f.fill((235, 180, 160), wrect(-L1_HALF, -L1_HALF, 0, L1_HALF))
-        f.fill((150, 215, 220), wrect(0, -L1_HALF, L1_HALF, L1_HALF))
-        for sy in (-1, 1):
-            f.fill((245, 240, 200), wrect(-0.5, sy * 2.2, 0.5, sy * (L1_HALF - FENCE)))
-        pygame.draw.line(f, (120, 120, 115), w2s(0, -L1_HALF), w2s(0, L1_HALF), 3)
+        f.fill((70, 52, 52), wrect(-VY, 0, VY, VX))
+        f.fill((48, 58, 74), wrect(-VY, -VX, VY, 0))
+        for team, ramp, stair, zone in ((RED, (200, 150, 140), (235, 180, 160), (245, 170, 60)),
+                                        (BLUE, (130, 180, 200), (150, 215, 220), (60, 170, 245))):
+            m = team_side(team)
+            f.fill(ramp, wrect(-800, m * 3000, 2700, m * 4000))
+            f.fill(zone, wrect(-1800, m * 3000, -800, m * 4000))
+            f.fill(stair, wrect(-2700, m * 3000, -1800, m * 4000))
+        f.fill((235, 180, 160), wrect(-L1_HALF, 0, L1_HALF, L1_HALF))
+        f.fill((150, 215, 220), wrect(-L1_HALF, -L1_HALF, L1_HALF, 0))
+        for sx in (-1, 1):
+            f.fill((245, 240, 200), wrect(sx * 2200, -500, sx * (L1_HALF - FENCE), 500))
+        pygame.draw.line(f, (120, 120, 115), w2s(-L1_HALF, 0), w2s(L1_HALF, 0), 3)
         pygame.draw.rect(f, (90, 60, 30), wrect(-L1_HALF, -L1_HALF, L1_HALF, L1_HALF), 4)
         f.fill((190, 190, 185), wrect(-L2_HALF, -L2_HALF, L2_HALF, L2_HALF))
         pygame.draw.rect(f, (110, 110, 105), wrect(-L2_HALF, -L2_HALF, L2_HALF, L2_HALF), 2)
@@ -204,19 +188,19 @@ class Game:
 
     def _tower(self, site, tw):
         cx, cy = w2s(site.x, site.y)
-        for owner, size in zip(tw.blocks, (0.44, 0.31)):
+        for owner, size in zip(tw.blocks, (440, 310)):
             r = pygame.Rect(0, 0, size * S, size * S)
             r.center = (cx, cy)
             pygame.draw.rect(self.screen, TEAM_COL[owner], r)
             pygame.draw.rect(self.screen, (20, 20, 20), r, 2)
         if tw.top is not None:
-            r = pygame.Rect(0, 0, 0.19 * S, 0.19 * S)
+            r = pygame.Rect(0, 0, 190 * S, 190 * S)
             r.center = (cx, cy)
             pygame.draw.rect(self.screen, TEAM_COL[tw.top], r)
             pygame.draw.rect(self.screen, (255, 255, 255), r, 2)
         # 编号写在朝向场地中心的一侧
-        dx = -math.copysign(34, site.x) if site.x else 0
-        dy = 0 if site.x else math.copysign(34, site.y)
+        dx = math.copysign(34, site.y) if site.y else 0
+        dy = 0 if site.y else math.copysign(34, site.x)
         self.text(str(site.id), cx + dx, cy + dy, 14, (60, 60, 60), center=True)
 
     def _item(self, kind, team, x, y):
@@ -326,11 +310,11 @@ class Game:
             self._item("stone", sim.pedestal, px, py)
             pygame.draw.circle(scr, TEAM_COL[sim.pedestal], (px, py), 13, 3)
         for t in (RED, BLUE):
-            m = 1 if t == BLUE else -1
+            m = team_side(t)
             stock = ([BLOCK] * sim.transfer[t][BLOCK] + [TOP] * sim.transfer[t][TOP]
                      + (["stone"] if sim.stone_ready[t] else []))
             for i, kind in enumerate(stock):
-                x, y = w2s(m * 3.5 + (i % 3 - 1) * 0.28, -1.05 - (i // 3) * 0.26)
+                x, y = w2s(-1050 - (i // 3) * 260, m * 3500 - (i % 3 - 1) * 280)
                 self._item(kind, t, x, y)
         intents = {c.team: self._target(c) for c in self.ctrl if isinstance(c, Agent)}
         a = min(self.acc / self.cfg.dt, 1.0)

@@ -5,17 +5,19 @@
 import math
 import random
 
-from .field import SITES, TRANSFER
+from .field import SITES, TRANSFER, team_side
 from .pilot import (FLIP_TOP, N_MACROS, PICK_BLOCK, PICK_STONE, PICK_TOP, PLACE_BLOCK,
                     PLACE_STONE, PLACE_TOP, WAIT, valid)
 from .sim import BLOCK, TOP
 
 
 def _order(team, style):
-    own = [s.id for s in SITES if s.owner == team]
-    pub1 = [s.id for s in SITES if s.owner is None and s.level == 1]
-    l2 = sorted((s.id for s in SITES if s.level == 2),
-                key=lambda i: (SITES[i].x > 0) != (team == 1))  # 先用靠本方一侧的
+    # 组内按几何排序（先北后南），不依赖塔位编号，红蓝双方的顺序互为镜像
+    north = lambda s: -s.x
+    own = [s.id for s in sorted(SITES, key=north) if s.owner == team]
+    pub1 = [s.id for s in sorted(SITES, key=north) if s.owner is None and s.level == 1]
+    l2 = [s.id for s in sorted(SITES, key=lambda s: (s.y * team_side(team) <= 0, -s.x))  # 先用靠本方一侧的
+          if s.level == 2]
     return own + pub1 + l2 if style == "home" else l2 + pub1 + own
 
 
@@ -39,7 +41,7 @@ class Greedy:
         if sim.stone_ready[team] and not r.stone:  # 先把手里的东西放掉再去接五色石
             pass
         elif len(r.items) < sim.cfg.carry_limit and (
-                not r.items or math.hypot(r.x - TRANSFER[team][0], r.y - TRANSFER[team][1]) < 1.0):
+                not r.items or math.hypot(r.x - TRANSFER[team][0], r.y - TRANSFER[team][1]) < 1000):
             toppable = any(len(sim.towers[i].blocks) == 2 and sim.towers[i].top is None
                            for i in order)
             if ok(PICK_TOP) and (toppable or BLOCK in r.items or sim.transfer[team][BLOCK]):
@@ -128,7 +130,7 @@ class Planner:
         if sim.stone_ready[team]:  # 先把手里的东西放掉再去接五色石
             cands = options((r.x, r.y), r.level, r.items, False, 0.0)
             return max(cands)[1] if cands else WAIT
-        if room and r.level == 1 and math.hypot(r.x - home[0], r.y - home[1]) < 1.0:
+        if room and r.level == 1 and math.hypot(r.x - home[0], r.y - home[1]) < 1000:
             # 已经在传递区：顺手拿满
             pick = sim.duration(team, ("pick", BLOCK))
             for m, item in ((PICK_TOP, TOP), (PICK_BLOCK, BLOCK)):

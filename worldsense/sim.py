@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from .config import Config, action_perf_key, perf_factors
-from .field import BLUE, L2_HALF, PEDESTAL, RED, SITES, START, TRANSFER, legal
+from .field import BLUE, L2_HALF, PEDESTAL, RED, SITES, START, TRANSFER, legal, team_side
 from .perception import Perception
 
 BLOCK, TOP = "block", "top"
@@ -74,7 +74,7 @@ class Sim:
         self.towers = [Tower() for _ in SITES]
         arrive = [c.arrive_time / self.perf[t]["robot_speed"] for t in (RED, BLUE)]  # 入场是走过来的
         self.robots = [Robot(t, *START[t], action=("arrive",), left=arrive[t], total=arrive[t],
-                             heading=((1.0 if t == RED else -1.0), 0.0))
+                             heading=(0.0, -float(team_side(t))))  # 面向场地中线
                        for t in (RED, BLUE)]
         self.views = [Perception(c) for _ in (RED, BLUE)]
         self.transfer = [{BLOCK: 0, TOP: 0} for _ in range(2)]
@@ -167,14 +167,14 @@ class Sim:
         r, rad = self.robots[team], self.cfg.robot_radius
         inner, outer = L2_HALF - rad, L2_HALF + rad
         if r.level == 1:
-            if max(abs(r.x), abs(r.y)) > outer + 0.25:
+            if max(abs(r.x), abs(r.y)) > outer + 250:
                 return None
             cands = [(max(-inner, min(inner, r.x)), max(-inner, min(inner, r.y)))]
             level = 2
         else:
             cands = sorted([(-outer, r.y), (outer, r.y), (r.x, -outer), (r.x, outer)],
                            key=lambda p: math.hypot(p[0] - r.x, p[1] - r.y))
-            cands = [p for p in cands if math.hypot(p[0] - r.x, p[1] - r.y) <= 2 * rad + 0.25]
+            cands = [p for p in cands if math.hypot(p[0] - r.x, p[1] - r.y) <= 2 * rad + 250]
             level = 1
         for x, y in cands:
             if self._free(r, level, x, y):
@@ -245,7 +245,7 @@ class Sim:
     def _move_to(r, x, y):
         dx, dy = x - r.x, y - r.y
         length = math.hypot(dx, dy)
-        if length > 1e-9:
+        if length > 1e-6:
             r.heading = (dx / length, dy / length)
         r.x, r.y = x, y
 

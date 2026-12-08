@@ -2,6 +2,7 @@
 
     python sim_app.py
     python sim_app.py --cameras 4 --shot out.png --view 3200,160,28
+    python sim_app.py --towers "all=,3=RB/r,7=R"     # 指定塔的状态
 """
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ import sys
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
-from itertools import chain
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -25,9 +25,11 @@ except ImportError:                                  # pragma: no cover
     raise
 
 from camera_frame import render_camera_frame
-from sim_field import (BOX_EDGES, BOX_FACES, L1_TOP_Z, Box, Camera, Field,
-                       VisibleSurfaces, clip_polygon, tower_layers, tower_union_visibility,
+from sim_field import (BLUE, BOX_EDGES, BOX_FACES, L1_TOP_Z, RED, SITES, TEAM_BLOCK_COLORS, TOP_LABELS,
+                       TOP_STATES, Box, Camera, Field, TowerState, VisibleSurfaces, clip_polygon,
+                       default_tower_state, field_paint, parse_tower_states, tower_union_visibility,
                        tower_visibility, visible_block_surfaces)
+from worldsense.fonts import font_path
 
 WIDTH, HEIGHT = 1400, 900
 SCENE_WIDTH = 920
@@ -43,10 +45,7 @@ POSE_REPEAT_INTERVAL_MS = 40
 
 # 配色
 C_BG = (18, 22, 30)
-C_GROUND = (44, 52, 66)
-C_L1 = (52, 74, 104)
-C_L2 = (70, 104, 146)
-C_TOWER = [(150, 120, 90), (168, 138, 104), (206, 176, 120)]   # 土块1/土块2/天块
+C_GROUND = (44, 52, 66)        # 场地围栏外
 C_VISIBLE = (92, 224, 130)
 C_CAM = [(70, 170, 255), (255, 170, 70), (187, 144, 255), (255, 132, 189)]
 C_TEXT = (222, 230, 240)
@@ -55,27 +54,20 @@ C_OK = (90, 210, 120)
 C_BAD = (230, 90, 90)
 C_HUD = (12, 16, 22)
 C_AXES = ((255, 120, 107), (97, 220, 191), (178, 156, 255))
-C_APPROACH = (((173, 123, 115), (246, 170, 60), (216, 158, 143)),
-              ((106, 162, 180), (60, 170, 245), (124, 185, 193)))
 FACE_SHADES = (1.0, 0.62, 0.86, 0.86, 0.73, 0.73)
 
-#: 中文界面字体：Windows 用微软雅黑，Linux 退到文泉驿/Noto；都找不到就用默认字体
-#: （默认字体没有中文字形，界面上的中文会显示成方块，但不影响几何计算）。
-FONT_CANDIDATES = (
-    "C:/Windows/Fonts/msyh.ttc",
-    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-)
 
 
 def _load_font(size: int = 17):
-    """按候选路径找中文字体，找不到就退回 pygame 默认字体。"""
-    for path in FONT_CANDIDATES:
-        try:
-            return pygame.font.Font(path, size)
-        except (FileNotFoundError, OSError, pygame.error):
-            continue
-    return pygame.font.Font(None, size)
+    """与对战界面共用中文字体查找（macOS / Windows / Linux）；找不到时退回 pygame 默认字体，
+    此时中文会显示为方块，但不影响几何计算。"""
+    path = font_path()
+    if path is None:
+        print("未找到中文字体，界面中文将显示为方块", file=sys.stderr)
+    try:
+        return pygame.font.Font(path, size)
+    except (FileNotFoundError, OSError, pygame.error):
+        return pygame.font.Font(None, size)
 
 
 # --------------------------------------------------------------------------- #
@@ -186,25 +178,35 @@ def draw_axes(surface, view: ViewCam, font):
         surface.blit(font.render("O", True, C_TEXT), pixel[0] + (6, 3))
 
 
-def terrain_colors(field: Field):
-    yield field.l1, C_L1
-    yield field.l2, C_L2
-    for approach, (ramp, transfer, steps) in zip(field.approaches, C_APPROACH):
-        yield approach.ramp, ramp
-        yield approach.transfer, transfer
-        yield from ((step, steps) for step in approach.steps)
-
-
 def shade_color(color, shade):
     return tuple(round(channel * shade) for channel in color)
 
 
+def face_shade(face: np.ndarray, shape: Box) -> float:
+    """按面的朝向取明暗，长方体与 FACE_SHADES 一致：顶 1.0、底 0.62、±Y 0.86、±X 0.73。"""
+    normal = np.cross(face[1] - face[0], face[2] - face[0])
+    normal /= max(float(np.linalg.norm(normal)), 1e-9)
+    if abs(normal[2]) > 0.5:
+        return 1.0 if face[:, 2].mean() >= (shape.z0 + shape.z1) / 2 else 0.62
+    return 0.73 + 0.13 * normal[1] ** 2
+
+
+def shaded_faces(shape: Box, color):
+    for face in shape.faces():
+        yield face, shade_color(color, face_shade(face, shape))
+
+
 def camera_scene_faces(field: Field, blocks: list[Box]):
+    """相机画面用的全部带色表面：地面、规则分区、场地结构和方块。"""
+    solids, decals = field_paint(field)
     yield field.ground.faces()[0], C_GROUND
-    colored_blocks = ((block, C_TOWER[i % len(C_TOWER)]) for i, block in enumerate(blocks))
-    for box, color in chain(terrain_colors(field), colored_blocks):
-        for face, shade in zip(box.faces(), FACE_SHADES):
-            yield face, shade_color(color, shade)
+    for polygon, color, _support in decals:
+        yield polygon, color
+    for shape, color in solids:
+        yield from shaded_faces(shape, color)
+    for block in blocks:
+        for face, shade in zip(block.faces(), FACE_SHADES):
+            yield face, shade_color(block.color, shade)
 
 
 def draw_scene(surface, view: ViewCam, field: Field, cameras: dict[int, Camera],
@@ -214,27 +216,36 @@ def draw_scene(surface, view: ViewCam, field: Field, cameras: dict[int, Camera],
     items = []      # (depth, kind, payload)
     view_pos = view.position
 
-    # 地面
+    # 地面与地面上的规则分区
     g = field.ground
+    solids, decals = field_paint(field)
     items.append((math.inf, "quad", (g.faces()[0], C_GROUND, 255)))
+    for order, (polygon, color, support) in enumerate(decals):
+        if support is g:
+            items.append((9.5e9 - order, "quad", (polygon, color, 255)))
 
     # 地面网格（每 1000 mm 一条），读尺度用
     items.append((9e9, "grid", None))
 
-    # L1 / L2：半透明 + 轮廓，免得台面把塔基盖掉
-    for box, color in terrain_colors(field):
+    # L1 / L2：半透明 + 轮廓，免得台面把塔基盖掉；台面上的分区紧跟顶面绘制
+    top_depth = {}
+    for box, color in solids:
         platform = box is field.l1 or box is field.l2
-        for face, shade in zip(box.faces(), FACE_SHADES):
+        for face, shade in ((face, face_shade(face, box)) for face in box.faces()):
             d = float(np.linalg.norm(face.mean(0) - view_pos))
-            items.append((d, "quad", (face, color if platform else shade_color(color, shade),
-                                      120 if platform else 255)))
+            if platform and shade == 1.0:
+                top_depth[id(box)] = d
+            items.append((d, "quad", (face, shade_color(color, shade), 120 if platform else 255)))
         if platform:
             items.append((float(np.linalg.norm(box.corners().mean(0) - view_pos)) - 1,
                           "outline", box))
+    for order, (polygon, color, support) in enumerate(decals):
+        if id(support) in top_depth:
+            items.append((top_depth[id(support)] - 1e-3 * (order + 1), "quad", (polygon, color, 150)))
 
     # 塔（逐层）
-    for index, box in enumerate(blocks):
-        color = C_TOWER[index % len(C_TOWER)]
+    for box in blocks:
+        color = box.color
         bounds = box.bounds()
         for face_index, (face, shade) in enumerate(zip(box.faces(), FACE_SHADES)):
             axis, side, _ = BOX_FACES[face_index]
@@ -518,6 +529,75 @@ def draw_camera_preview(surface, font, cameras, selected, frame, status):
             y += 25
 
 
+TOWER_PANEL_TOP = 418
+TOWER_ROW_HEIGHT = 40
+TOWER_ALL_FULL = pygame.Rect(PREVIEW_RECT.right - 196, TOWER_PANEL_TOP - 4, 96, 28)
+TOWER_ALL_EMPTY = pygame.Rect(PREVIEW_RECT.right - 92, TOWER_PANEL_TOP - 4, 92, 28)
+TOWER_PARTS = ("塔基", "中段", "塔顶")
+
+
+def tower_button(site_id: int, part: int) -> pygame.Rect:
+    """塔状态面板中某个建塔处第 part 层（0 塔基、1 中段、2 塔顶）的按钮。"""
+    x = PREVIEW_RECT.x + 112 + (0, 84, 168)[part]
+    y = TOWER_PANEL_TOP + 34 + TOWER_ROW_HEIGHT * site_id
+    return pygame.Rect(x, y, (76, 76, 128)[part], 30)
+
+
+def cycle_tower(state: TowerState, part: int) -> TowerState:
+    """点击按钮时的下一个状态：方块 无→红→蓝→无，塔顶 无→红面→蓝面→侧面→无。
+    中段只能放在塔基上，去掉塔基时一并去掉中段。"""
+    blocks = list(state.blocks)
+    if part == 2:
+        options = (None, *TOP_STATES)
+        return TowerState(state.blocks, options[(options.index(state.top) + 1) % len(options)])
+    if part == 1 and not blocks:
+        return state
+    current = blocks[part] if part < len(blocks) else None
+    following = {None: RED, RED: BLUE, BLUE: None}[current]
+    blocks = blocks[:part] + ([following] if following is not None else [])
+    if following is not None and part == 0 and len(state.blocks) == 2:
+        blocks.append(state.blocks[1])
+    return TowerState(tuple(blocks), state.top)
+
+
+def draw_tower_panel(surface, font, field: Field):
+    surface.blit(font.render("塔状态（点击切换）", True, C_TEXT), (PREVIEW_RECT.x, TOWER_PANEL_TOP))
+    for rect, label in ((TOWER_ALL_FULL, "全部满塔"), (TOWER_ALL_EMPTY, "全部清空")):
+        pygame.draw.rect(surface, (52, 64, 82), rect, border_radius=4)
+        text = font.render(label, True, C_TEXT)
+        surface.blit(text, text.get_rect(center=rect.center))
+    for site in SITES:
+        state = field.tower_states[site.id]
+        y = tower_button(site.id, 0).centery
+        name = f"#{site.id}  {'L2' if site.level == 2 else 'L1'}"
+        label = font.render(name, True, C_DIM)
+        surface.blit(label, (PREVIEW_RECT.x, y - label.get_height() // 2))
+        for part in range(3):
+            rect = tower_button(site.id, part)
+            if part < 2:
+                team = state.blocks[part] if part < len(state.blocks) else None
+                enabled = part == 0 or bool(state.blocks)
+                text = TOWER_PARTS[part] + (" —" if team is None else (" 红" if team == RED else " 蓝"))
+                fill = TEAM_BLOCK_COLORS[team] if team is not None else C_BG
+            else:
+                enabled, text = True, TOP_LABELS[state.top] if state.top else "塔顶 —"
+                fill = C_BG
+            pygame.draw.rect(surface, fill, rect, border_radius=4)
+            if part == 2 and state.top is not None:
+                red, blue = TEAM_BLOCK_COLORS[RED], TEAM_BLOCK_COLORS[BLUE]
+                if state.top == "side":
+                    left, right = rect.copy(), rect.copy()
+                    left.width //= 2
+                    right.x, right.width = left.right, rect.width - left.width
+                    pygame.draw.rect(surface, red, left, border_top_left_radius=4, border_bottom_left_radius=4)
+                    pygame.draw.rect(surface, blue, right, border_top_right_radius=4, border_bottom_right_radius=4)
+                else:
+                    pygame.draw.rect(surface, red if state.top == "red" else blue, rect, border_radius=4)
+            pygame.draw.rect(surface, (72, 87, 111), rect, 1, border_radius=4)
+            caption = font.render(text, True, C_TEXT if enabled else (80, 90, 105))
+            surface.blit(caption, caption.get_rect(center=rect.center))
+
+
 # --------------------------------------------------------------------------- #
 # 交互
 # --------------------------------------------------------------------------- #
@@ -609,8 +689,7 @@ class Simulation:
         self.field = field
         self.initial_count = initial_count
         self.view_settings = view_settings
-        self.blocks = [layer for tower in field.towers for _, layer in tower_layers(tower)]
-        self.camera_faces = tuple(camera_scene_faces(field, self.blocks))
+        self.rebuild_scene()
         self.capture_dir = capture_dir
         self.capture_status: tuple[str, bool] | None = None
         self.preview_key = None
@@ -621,6 +700,34 @@ class Simulation:
         self.show_axes = False
         self.running = True
         self.reset()
+
+    def rebuild_scene(self):
+        """塔的状态变化后重建方块和相机画面用的表面，并让缓存失效。"""
+        self.blocks = self.field.blocks()
+        self.camera_faces = tuple(camera_scene_faces(self.field, self.blocks))
+        self.coverage = {}
+        self.preview_key = None
+        self.dirty = True
+
+    def set_tower(self, site_id: int, state: TowerState):
+        self.field.set_tower(site_id, state)
+        self.rebuild_scene()
+
+    def click_tower_panel(self, pos) -> bool:
+        """处理塔状态面板的点击，点中按钮时返回 True。"""
+        if TOWER_ALL_FULL.collidepoint(pos) or TOWER_ALL_EMPTY.collidepoint(pos):
+            full = TOWER_ALL_FULL.collidepoint(pos)
+            for site in SITES:
+                self.field.set_tower(site.id, default_tower_state(site) if full else TowerState())
+            self.rebuild_scene()
+            return True
+        for site in SITES:
+            for part in range(3):
+                if tower_button(site.id, part).collidepoint(pos):
+                    state = self.field.tower_states[site.id]
+                    self.set_tower(site.id, cycle_tower(state, part))
+                    return True
+        return False
 
     def reset(self):
         self.cameras = {slot: default_camera(self.field, slot)
@@ -749,6 +856,8 @@ class Simulation:
                     if camera_button(slot).collidepoint(event.pos):
                         self.select(slot)
                         return
+                if self.click_tower_panel(event.pos):
+                    return
                 if event.pos[0] >= SCENE_WIDTH:
                     return
                 self.select(pick_camera(self.view, self.cameras, event.pos))
@@ -887,6 +996,7 @@ class Simulation:
                    self.show_axes)
         draw_hud(scene, font, self.field, self.cameras, self.selected, visible_count, len(self.blocks), self.pose_edit)
         draw_camera_preview(surface, font, self.cameras, self.selected, self.selected_preview(), self.capture_status)
+        draw_tower_panel(surface, font, self.field)
         self.dirty = False
 
 
@@ -898,7 +1008,13 @@ def main(argv=None) -> int:
     parser.add_argument("--view", help="观察相机：距离,方位角,俯角")
     parser.add_argument("--tilt", help="无头模式：第 2 台相机相对 L1 的高度,俯仰（单机时设置第 1 台）")
     parser.add_argument("--dist", type=float, default=800.0, help="无头模式：相机到塔的水平距离 mm")
+    parser.add_argument("--towers", default="",
+                        help='塔的状态，如 "all=,3=RB/r,7=R"：R/B 为塔基、中段颜色，/r /b /s 为塔顶红面、蓝面、侧面朝上')
     args = parser.parse_args(argv)
+    try:
+        tower_states = parse_tower_states(args.towers)
+    except ValueError as error:
+        parser.error(str(error))
 
     view_settings = None
     if args.view is not None:
@@ -911,7 +1027,7 @@ def main(argv=None) -> int:
             parser.error("--view 需要正距离、方位角和俯角，用逗号分隔")
 
     count = args.cameras or (2 if args.shot else 1)
-    sim = Simulation(Field(), count, view_settings)
+    sim = Simulation(Field(tower_states=tower_states), count, view_settings)
     if args.shot:
         if args.dist <= 0 or not math.isfinite(args.dist):
             parser.error("--dist 需要正的有限距离")

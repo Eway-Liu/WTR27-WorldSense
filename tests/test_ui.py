@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pygame
 import pytest
 
-from worldsense import ui
+from worldsense import fonts, ui
 
 
 @pytest.mark.parametrize("has_system_font", [True, False])
@@ -13,7 +13,7 @@ def test_game_starts_with_malformed_windows_font_registry(monkeypatch, tmp_path,
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
     monkeypatch.setenv("WINDIR", str(tmp_path))
-    monkeypatch.setattr(ui, "sys", SimpleNamespace(platform="win32"), raising=False)
+    monkeypatch.setattr(fonts, "sys", SimpleNamespace(platform="win32"))
 
     system_font = tmp_path / "Fonts" / "msyh.ttc"
     if has_system_font:
@@ -40,3 +40,14 @@ def test_game_starts_with_malformed_windows_font_registry(monkeypatch, tmp_path,
         assert loaded == [expected] * len(game.fonts)
     finally:
         pygame.quit()
+
+
+def test_font_path_has_chinese_glyphs():
+    pygame.font.init()
+    path = fonts.font_path()
+    if path is None:
+        pytest.skip("本机没有中文字体")
+    font = pygame.font.Font(path, 17)
+    # 缺字形时每个字都画成同一个方块；有中文字形时不同的字渲染结果不同
+    glyphs = [pygame.image.tobytes(font.render(c, True, (255, 255, 255)), "RGBA") for c in "相机"]
+    assert glyphs[0] != glyphs[1]

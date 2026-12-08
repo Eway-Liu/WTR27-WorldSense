@@ -11,5 +11,6 @@
 numpy==2.5.4
 torch==2.15.0
 pygame==2.6.1
+matplotlib==3.10.9  # simulation/coverage_sweep.py 出图
 tensorboard==2.21.0
 pytest==9.2.0
