@@ -176,6 +176,42 @@ pytest
 
 `runs/` 不进 git，模型文件需要自行拷贝给组员。
 
+## 测试相机仿真
+
+项目里有两套相机仿真。以下命令都在 `WTR-27` 环境里运行。
+
+### 3D 相机视场工具（`simulation/scene`、`simulation/tools`）
+
+用来判断给定安装高度和俯仰角时，某个距离上能不能看全塔。
+
+```bash
+pytest tests/simulation/test_scene_tools.py -v                    # 场地几何、遮挡、第一人称渲染、界面交互
+python -m simulation.tools.sim_app                                # 交互界面，右侧实时显示相机画面
+python -m simulation.tools.sim_app --shot out.png --cameras 1 --dist 800   # 无头出图：距塔 0.8 m
+python -m simulation.tools.sim_app --towers "all=,3=RB/r,7=R"     # 先清空，再指定 3 号、7 号塔的状态
+python -m simulation.tools.coverage_sweep                         # 逐距离统计可见比例，输出 coverage.csv / coverage.png
+```
+
+交互界面的操作：
+
+- 左键拖动相机或视锥平移；`W A S D` 移动，方向键转向和俯仰，左 `Shift` / `Tab` 降低 / 升高。
+- `1` / `2` / `3` 把相机放到距最近的塔 0.5 / 1.0 / 2.0 m 处。
+- 右下角面板逐个切换每座塔的塔基、中段、塔顶；`P` 把相机画面存到 `simulation/captures/`。
+
+参数和已知限制见 [simulation/README.md](simulation/README.md)。
+
+### 对战仿真里的云台相机（代理前端）
+
+训练时实际使用的相机。它不渲染图像，而是按云台朝向、水平视场（约 70°）、8 m 距离和 L2 平台遮挡，直接算出这一帧看到了哪些塔位、基座、传递区和对手。
+
+```bash
+pytest tests/simulation/test_surrogate.py tests/simulation/test_pilot.py -v   # 可见性、遮挡、各注视目标的云台瞄准
+pytest tests/strategy/test_obs.py -k mirrored -v                             # 红蓝镜像对局下双方看到的内容一致
+python play.py --red l2 --blue l2 --speed 2                                  # 观战，右侧面板显示 AI 的动作与注视目标
+```
+
+对战界面目前不画相机视野，也不标出这一帧看到了哪些塔。
+
 ## 仿真的假设
 
 - 规则按 V3 简化：10 座建塔处（每队 2 座专属、2 座 L1 公共、4 座 L2 公共）、塔基/中段/塔顶计分、翻转夺塔、保护法则与五色石（250 分）；不模拟犯规；动作失败（含放弃、退回）有简化的失败尝试模型。
