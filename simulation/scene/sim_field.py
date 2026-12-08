@@ -22,7 +22,7 @@
 --------
 ``yaw``   绕 z 轴，0° = 朝正北 (+x)，俯视逆时针为正
 ``pitch`` 抬头为正（单位度）；0° = 水平
-视场      D435i 彩色：1280×720，垂直 42.7°（可由 ``fov_v_deg`` 改）
+视场      D435i 彩色：1280×720，垂直 42.64°、水平 69.54°（实测标定，可由 ``fov_v_deg`` 改）
 """
 
 from __future__ import annotations
@@ -84,8 +84,9 @@ TOP_RED, TOP_BLUE, TOP_SIDE = "red", "blue", "side"
 TOP_STATES = (TOP_RED, TOP_BLUE, TOP_SIDE)
 TOP_LABELS = {None: "无", TOP_RED: "红面朝上", TOP_BLUE: "蓝面朝上", TOP_SIDE: "侧面朝上"}
 
-#: D435i 彩色相机（1280×720）的垂直视场角（度）
-DEFAULT_FOV_V = 42.7
+#: D435i 彩色相机（1280×720）的垂直视场角（度），由标定 fy=922.15 算出；
+#: 水平视场 69.54° 由 fx=921.86 算出，按此宽高比与之一致（主点按居中近似）
+DEFAULT_FOV_V = 42.64
 DEFAULT_ASPECT = 1280.0 / 720.0
 CAMERA_IMAGE_HEIGHT = 720
 

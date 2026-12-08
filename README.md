@@ -206,7 +206,7 @@ python -m simulation.tools.coverage_sweep                         # 逐距离统
 
 ### 对战仿真里的云台相机（代理前端）
 
-训练时实际使用的相机。它不渲染图像，而是按云台朝向、水平视场（约 70°）、8 m 距离和 L2 平台遮挡，直接算出这一帧看到了哪些塔位、基座、传递区和对手。
+训练时实际使用的相机。它不渲染图像，而是按云台朝向、水平视场（69.54°，由实测内参算出）、8 m 距离和 L2 平台遮挡，直接算出这一帧看到了哪些塔位、基座、传递区和对手。
 
 ```bash
 pytest tests/simulation/test_surrogate.py tests/simulation/test_pilot.py -v   # 可见性、遮挡、各注视目标的云台瞄准
