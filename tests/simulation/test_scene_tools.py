@@ -8,13 +8,15 @@ from unittest.mock import Mock
 import numpy as np
 import pygame
 
-from simulation.sim_app import (HEIGHT, WIDTH, C_AXES, C_VISIBLE, POSE_APPLY, TOWER_ALL_EMPTY, Simulation,
-                     ViewCam, camera_button, camera_scene_faces, cycle_tower, draw_hud, draw_scene,
-                     frustum_polys, move_camera, pick_camera, pose_field_rect, tower_button)
-from simulation.camera_frame import render_camera_frame
-from simulation.sim_field import (BLUE, RED, RULE_COLORS, TEAM_BLOCK_COLORS, TOP_BLUE, TOP_RED, TOP_SIDE, Box,
-                       Camera, ColoredBox, Field, Ramp, TowerState, field_paint, parse_tower_states,
-                       tower_layers, tower_visibility, visible_block_surfaces, visible_points)
+from simulation.tools.sim_app import (HEIGHT, WIDTH, C_AXES, C_VISIBLE, POSE_APPLY, TOWER_ALL_EMPTY, Simulation,
+                                      ViewCam, camera_button, camera_scene_faces, cycle_tower, draw_hud,
+                                      draw_scene, frustum_polys, move_camera, pick_camera, pose_field_rect,
+                                      tower_button)
+from simulation.scene.camera_frame import render_camera_frame
+from simulation.scene.sim_field import (BLUE, RED, RULE_COLORS, TEAM_BLOCK_COLORS, TOP_BLUE, TOP_RED, TOP_SIDE,
+                                        Box, Camera, ColoredBox, Field, Ramp, TowerState, field_paint,
+                                        parse_tower_states, tower_layers, tower_visibility,
+                                        visible_block_surfaces, visible_points)
 
 
 def visible_boxes(surfaces):

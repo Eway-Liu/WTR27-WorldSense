@@ -4,9 +4,9 @@
 
 用法
 ----
-    python coverage_sweep.py                     # 扫默认三套配置
-    python coverage_sweep.py --out results       # 指定输出目录
-    python coverage_sweep.py --config "500,0;600,29.7" --label 双固定
+    python -m simulation.tools.coverage_sweep                     # 扫默认三套配置
+    python -m simulation.tools.coverage_sweep --out results       # 指定输出目录
+    python -m simulation.tools.coverage_sweep --config "500,0;600,29.7" --label 双固定
 
 输出
 ----
@@ -19,7 +19,6 @@ from __future__ import annotations
 import argparse
 import csv
 import math
-import sys
 from pathlib import Path
 
 import matplotlib
@@ -27,12 +26,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-# 支持从 simulation 目录直接运行脚本（任务 2 统一处理）。
-PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
-if PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, PROJECT_ROOT)
-
-from simulation.sim_field import Field, Camera, tower_union_visibility
+from simulation.scene.sim_field import Field, Camera, tower_union_visibility
 from simulation.fonts import MPL_FONTS
 
 plt.rcParams["font.sans-serif"] = MPL_FONTS
@@ -70,7 +64,7 @@ def union_visibility(field: Field, tower, distance_mm: float, heights_pitches) -
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="相机覆盖率扫描")
-    parser.add_argument("--out", default=".", help="输出目录")
+    parser.add_argument("--out", default=str(Path(__file__).resolve().parents[1]), help="输出目录（默认 simulation/）")
     parser.add_argument("--dist-max", type=float, default=4.0, help="最大距离（米）")
     parser.add_argument("--step", type=float, default=0.1, help="距离步长（米）")
     parser.add_argument("--config", default=None,

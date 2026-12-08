@@ -11,8 +11,8 @@
 默认启动一台相机。拖动视锥或用键盘调整位姿，观察方块颜色和左上角采样覆盖率的变化。
 
 ```powershell
-cd simulation            # 在仓库根目录下
-python sim_app.py
+# 在仓库根目录下运行
+python -m simulation.tools.sim_app
 ```
 
 使用仓库自带的 Python 虚拟环境，或按 `requirements.txt` 安装依赖。
@@ -24,7 +24,7 @@ python sim_app.py
 | 问题 | 用什么 |
 |---|---|
 | 这个安装高度 + 俯仰角，0.5 m 处能不能看全塔？ | 左上角的本机和多机并集采样覆盖率 |
-| 换成单相机要多远才够？ | `coverage_sweep.py` 的曲线图 |
+| 换成单相机要多远才够？ | `tools/coverage_sweep.py` 的曲线图 |
 | 上层相机抬头多少度合适？ | 改俯仰角看 HUD 变化 / 扫参数 |
 | 方块的哪些部位能拍到？ | 场景里的绿色表面区域 |
 | 相机实际拍到什么？ | 右侧实时预览，按 `P` 保存该相机画面 |
@@ -43,7 +43,7 @@ python sim_app.py
 - **灰色立方网格** = L1（6000×6000，高 600）
 - **中间浅色台面** = L2（3000×3000，高 900）
 - **L1 东西两侧**各有三级阶梯，踏面高度为 150、300、450 mm，连接 600 mm 高的传递区。传递区的北侧接 3500 mm 长的坡道，向北降至地面。
-- **十个建塔处**按 `worldsense/field_layout.py` 的编号和位置摆放，L1 六处、L2 四处。默认每处一座满塔：塔基、中段（边长 350 mm）和塔顶（边长 200 mm），塔顶贴合最上层顶面并水平居中。专属区用本队颜色，公共区按西红东蓝、北红南蓝。
+- **十个建塔处**按 `common/field_layout.py` 的编号和位置摆放，L1 六处、L2 四处。默认每处一座满塔：塔基、中段（边长 350 mm）和塔顶（边长 200 mm），塔顶贴合最上层顶面并水平居中。专属区用本队颜色，公共区按西红东蓝、北红南蓝。
 - **塔状态面板**在右下角，点击切换每处塔基、中段的有无与颜色，以及塔顶朝向（红面朝上、蓝面朝上、侧面朝上）。也可以用 `--towers` 在启动时指定。
 - **颜色**按规则附录 1：地面和 L1 分红蓝半场，启动/重试区、储存区、公共区、L1 重试区、建塔处、过渡设施、基座各用规则色；塔基/中段为红 (223,34,34) 或蓝 (50,0,255)，塔顶按朝向分成红蓝两半。
 - **遮挡物**：除台面和过渡设施外，还有 L2 中央基座（∅270、高 800）、地面五色石基座（∅270、高 500）和 L1 围栏（厚 50、高 50，传递区处开口）。
@@ -86,43 +86,43 @@ python sim_app.py
 
 | 文件 | 作用 | 什么时候用 |
 |---|---|---|
-| `sim_app.py` | 交互界面（拖动视锥） | 建立直觉、给队友演示、出图 |
-| `camera_frame.py` | 第一人称透视投影及深度缓冲 | 实时预览和 PNG 导出 |
-| `coverage_sweep.py` | 逐距离扫覆盖，出 CSV + 曲线图 | 定安装参数、写方案 |
-| `sim_field.py` | 纯数学（场地 + 投影 + 遮挡判定），可被别的脚本 import | 想自己写批量实验 |
+| `tools/sim_app.py` | 交互界面（拖动视锥） | 建立直觉、给队友演示、出图 |
+| `scene/camera_frame.py` | 第一人称透视投影及深度缓冲 | 实时预览和 PNG 导出 |
+| `tools/coverage_sweep.py` | 逐距离扫覆盖，出 CSV + 曲线图 | 定安装参数、写方案 |
+| `scene/sim_field.py` | 纯数学（场地 + 投影 + 遮挡判定），可被别的脚本 import | 想自己写批量实验 |
 
 ### 4.1 交互界面
 
 ```powershell
 # 默认一台相机，可指定 1 到 4 台
-python sim_app.py
-python sim_app.py --cameras 4
+python -m simulation.tools.sim_app
+python -m simulation.tools.sim_app --cameras 4
 ```
 
 ### 4.2 无头出图（不需要显示器，适合写报告）
 
 ```powershell
 # 十座塔全景与右侧预览，仿真相机距 L2 #3 塔 500 mm
-python sim_app.py --shot shot_d500.png --dist 500 --view 12300,130,43
+python -m simulation.tools.sim_app --shot shot_d500.png --dist 500 --view 12300,130,43
 
 # 距塔 800 mm，观察视角 距离3600/方位角60/俯角28
-python sim_app.py --shot shot_0800.png --dist 800 --view 3600,60,28
+python -m simulation.tools.sim_app --shot shot_0800.png --dist 800 --view 3600,60,28
 
 # 顺便改上相机的高度和俯仰
-python sim_app.py --shot shot.png --dist 600 --tilt 650,26
+python -m simulation.tools.sim_app --shot shot.png --dist 600 --tilt 650,26
 
 # 单机截图，--tilt 设置唯一一台相机
-python sim_app.py --shot shot_single.png --cameras 1 --tilt 500,0
+python -m simulation.tools.sim_app --shot shot_single.png --cameras 1 --tilt 500,0
 ```
 
 ### 4.3 覆盖率扫描
 
 ```powershell
 # 扫默认三套配置（单相机 / 双固定 推荐 / 双固定 大间距）
-python coverage_sweep.py
+python -m simulation.tools.coverage_sweep
 
 # 扫你自己的配置：多台相机用分号隔开，每台写 "高度,俯仰"
-python coverage_sweep.py --config "500,0;600,29.7" --label 我的方案
+python -m simulation.tools.coverage_sweep --config "500,0;600,29.7" --label 我的方案
 ```
 
 输出：
@@ -148,7 +148,7 @@ python coverage_sweep.py --config "500,0;600,29.7" --label 我的方案
 
 ---
 
-## 6. 想改参数？都在 `sim_field.py` 顶部
+## 6. 想改参数？都在 `scene/sim_field.py` 顶部
 
 | 常量 | 含义 | 现值 |
 |---|---|---|
@@ -162,8 +162,8 @@ python coverage_sweep.py --config "500,0;600,29.7" --label 我的方案
 | `CENTRAL_PEDESTAL_HEIGHT` / `STONE_PEDESTAL_HEIGHT` | 中央基座 / 五色石基座高度 | 800 / 500 |
 | `DEFAULT_FOV_V` | 相机垂直视场角 | 42.7° |
 
-相机默认摆放写在 `sim_app.py` 的 `default_camera()` 里，塔的默认状态写在 `sim_field.py` 的 `default_tower_state()` 里。
-建塔处的编号和坐标在 `worldsense/field_layout.py`，对抗仿真和本仿真共用。
+相机默认摆放写在 `tools/sim_app.py` 的 `default_camera()` 里，塔的默认状态写在 `scene/sim_field.py` 的 `default_tower_state()` 里。
+建塔处的编号和坐标在 `common/field_layout.py`，对抗仿真和本仿真共用。
 
 ---
 
@@ -190,4 +190,4 @@ A：左键点中视锥或相机的圆形编号标记后再拖动。右上角编�
 A：检查左上角的航向和俯仰，可以用方向键转向目标。
 
 **Q：能不能加第三台相机？**
-A：点击空白取消选中，再按 `+`。也可以用 `python sim_app.py --cameras 3` 直接启动三台。
+A：点击空白取消选中，再按 `+`。也可以用 `python -m simulation.tools.sim_app --cameras 3` 直接启动三台。

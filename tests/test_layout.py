@@ -21,3 +21,13 @@ def test_rules_helpers():
     c = Config()
     assert next_batch(c, {"block": 0, "top": 0}, 0) == (2, 0, 1)
     assert next_batch(c, {"block": c.blocks_per_team, "top": c.tops_per_team}, 0) is None
+
+
+def test_scene_has_no_sys_path_hack():
+    src = (pathlib.Path(__file__).parents[1] / "simulation/scene/sim_field.py").read_text(encoding="utf-8")
+    assert "sys.path" not in src
+
+
+def test_capture_dir_stays_under_simulation():
+    from simulation.tools import sim_app
+    assert sim_app.CAPTURE_DIR == pathlib.Path(__file__).parents[1] / "simulation" / "captures"

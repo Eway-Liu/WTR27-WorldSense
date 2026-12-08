@@ -17,23 +17,23 @@ pip install -r requirements.txt
 ```
 
 Python 3.12 验证过，版本与仓库根目录 `environment.txt` 一致；依赖只有 `numpy / pygame / matplotlib`（matplotlib 仅出图时用）。
-界面中文字体与对战界面共用 `worldsense/fonts.py` 的查找逻辑，macOS、Windows、Linux 都能显示中文。
+界面中文字体与对战界面共用 `simulation/fonts.py` 的查找逻辑，macOS、Windows、Linux 都能显示中文。
 
 ## 快速开始
 
 ```bash
 # 1) 交互界面，默认一台相机
-python sim_app.py
-python sim_app.py --cameras 4
+python -m simulation.tools.sim_app
+python -m simulation.tools.sim_app --cameras 4
 
 # 2) 无头出图，默认两台相机，可显式指定数量
-python sim_app.py --shot out.png --cameras 1 --dist 800 --view 3600,60,28
+python -m simulation.tools.sim_app --shot out.png --cameras 1 --dist 800 --view 3600,60,28
 
 # 3) 覆盖率扫描：出 CSV + 曲线图
-python coverage_sweep.py
+python -m simulation.tools.coverage_sweep
 
 # 4) 指定塔的状态：先全部清空，3 号放红塔基、蓝中段、塔顶红面朝上，7 号只放红塔基
-python sim_app.py --towers "all=,3=RB/r,7=R"
+python -m simulation.tools.sim_app --towers "all=,3=RB/r,7=R"
 ```
 
 `--towers` 的写法：`编号=方块/塔顶`，用逗号分隔。方块为自下而上的塔基、中段颜色（大写 `R`/`B`，最多两个），
@@ -48,18 +48,18 @@ python sim_app.py --towers "all=,3=RB/r,7=R"
 
 窗口右侧实时显示选中相机的第一人称画面。按 `P` 将画面保存到 `simulation/captures/`，默认分辨率为 1280 × 720。保存的 PNG 仅包含相机拍到的场景。
 
-相机坐标以场地中心地面为原点，`+X` 正北、`+Y` 正西、`+Z` 朝上，单位 mm，与 `worldsense` 对抗仿真共用同一坐标系；
-建塔处编号和位置只在 `worldsense/field_layout.py` 定义一次。航向以正北为 `0°`，俯视逆时针为正，显示在 `−180°` 到 `+180°` 范围内。俯仰以平视为 `0°`，抬头为正。
+相机坐标以场地中心地面为原点，`+X` 正北、`+Y` 正西、`+Z` 朝上，单位 mm，与 `simulation/arena` 对抗仿真共用同一坐标系；
+建塔处编号和位置只在 `common/field_layout.py` 定义一次。航向以正北为 `0°`，俯视逆时针为正，显示在 `−180°` 到 `+180°` 范围内。俯仰以平视为 `0°`，抬头为正。
 界面分别显示世界坐标 `Z` 和相对当前位置台面的高度。地面、L1、L2 的最低 `Z` 分别为 0、600、900 mm。阶梯按踏面高度限制 `Z`，坡道按当前位置的坡面高度限制 `Z`。平移时只在低于目标台面时抬高。
 
 ## 目录
 
 | 文件 | 作用 |
 |---|---|
-| `sim_field.py` | 场地几何、规则配色、塔状态 + 视锥投影 + 遮挡判定（纯 numpy，可被其它脚本 import）|
-| `sim_app.py` | 交互界面（pygame），支持 `--shot` 无头出图 |
-| `camera_frame.py` | 第一人称透视预览和 PNG 渲染 |
-| `coverage_sweep.py` | 逐距离扫覆盖率，输出 `coverage.csv` / `coverage.png` |
+| `scene/sim_field.py` | 场地几何、规则配色、塔状态 + 视锥投影 + 遮挡判定（纯 numpy，可被其它脚本 import）|
+| `tools/sim_app.py` | 交互界面（pygame），支持 `--shot` 无头出图 |
+| `scene/camera_frame.py` | 第一人称透视预览和 PNG 渲染 |
+| `tools/coverage_sweep.py` | 逐距离扫覆盖率，输出 `coverage.csv` / `coverage.png` |
 | `README_仿真工具使用说明.md` | **详细说明书**（界面说明、参数含义、已知限制、常见问题）|
 | `coverage.png` / `coverage.csv` | 示例输出（当前默认三套配置）|
 | `shot_d500.png` | 示例截图（距塔 0.5 m）|

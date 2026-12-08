@@ -3,7 +3,7 @@
 import numpy as np
 import pygame
 
-from simulation.sim_field import Camera, clip_camera_face
+from simulation.scene.sim_field import Camera, clip_camera_face
 
 
 def _draw_triangle(image, depth_buffer, points, inverse_depth, color):

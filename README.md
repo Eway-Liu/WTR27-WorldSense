@@ -117,7 +117,7 @@ pytest
 
 网络是 `Linear → GRU → 策略头 / 价值头`，GRU 的隐状态在一局内延续。观测为 178 维，包含本方状态、对场上目标和对手的部分观测、估计分差，以及本方上一个高层动作和执行结果。奖励使用仿真计分，折扣按比赛时间计算（每秒 0.999）。
 
-模型文件记录网络结构和观测版本。当前 `OBS_VERSION = 4`（场地坐标统一为毫米、+X 正北、+Y 正西，塔位编号见 `worldsense/field_layout.py`），此前的检查点需要重新训练。上面的命令使用独立的训练目录。
+模型文件记录网络结构和观测版本。当前 `OBS_VERSION = 4`（场地坐标统一为毫米、+X 正北、+Y 正西，塔位编号见 `common/field_layout.py`），此前的检查点需要重新训练。上面的命令使用独立的训练目录。
 
 `runs/` 不进 git，模型文件需要自行拷贝给组员。
 
@@ -128,19 +128,16 @@ pytest
 - BR 有体积、互相挡路。相机覆盖最近一次实际移动方向前方 180°，停车时保留朝向，开局朝向场地内侧。默认相机高出所在平台 0.25 m，视线与高出 L1 0.30 m 的 L2 平台相交时会被挡住。塔位以固定的检测点计算视线。
 - 每队每个仿真 tick 独立更新视野。塔位离开视野后保留最后可见值，置信度默认每 15 秒减半，从未看到的塔位置信度为 0。神经网络的动作掩码也使用这份塔位记忆。规则基线用仿真状态做决策。
 - 对手位置只在可见时提供。意图由可见的取放或翻转动作近似推断。性能以配置标称值起步，依据连续目击的位移和完整动作耗时更新，每项参数有独立置信度。对手估计分来自记忆中的塔和基座状态，以及目击到的搬运数量下界，按各部分的分值覆盖估算置信度。
-- 机器人速度、取放耗时、TR 周期等参数都在 `worldsense/config.py`，可按实车数据修改后重新训练。
+- 机器人速度、取放耗时、TR 周期等参数都在 `common/config.py`，可按实车数据修改后重新训练。
 
 ## 代码结构
 
-| 文件 | 内容 |
+| 路径 | 内容 |
 | --- | --- |
-| `worldsense/config.py` | 机器人与比赛参数 |
-| `worldsense/field.py` | 场地几何、建塔处位置 |
-| `worldsense/sim.py` | 比赛仿真（原子动作、计分、保护法则、TR 送料） |
-| `worldsense/pilot.py` | 35 个高层动作及其执行器（寻路、避让） |
-| `worldsense/baselines.py` | 规则基线策略 |
-| `worldsense/perception.py` | 相机视野、遮挡、每队的塔位记忆和对手跟踪 |
-| `worldsense/obs.py` | 部分观测向量编码（红蓝镜像共用一个网络） |
-| `worldsense/model.py` | 策略 / 价值网络 |
-| `worldsense/ui.py`、`play.py` | pygame 对战界面 |
+| `common/` | 三方共享的静态知识：`config.py` 机器人与比赛参数、`field.py` 场地几何与建塔处、`field_layout.py` 塔位编号与坐标、`rules.py` 计分与保护法则 |
+| `sense/` | 视觉包（图像到场上状态），目前为空，尚未实现 |
+| `strategy/` | 决策：`actions.py` 高层动作编号与红蓝镜像、`obs.py` 部分观测向量编码（红蓝镜像共用一个网络）、`model.py` 策略 / 价值网络 |
+| `simulation/arena/` | 2D 比赛仿真：`sim.py` 比赛仿真（原子动作、计分、保护法则、TR 送料）、`match.py` 对局、`pilot.py` 35 个高层动作及其执行器（寻路、避让）、`baselines.py` 规则基线策略、`perception.py` 相机视野、遮挡、每队的塔位记忆和对手跟踪 |
+| `simulation/ui.py`、`play.py` | pygame 对战界面 |
+| `simulation/scene/`、`simulation/tools/` | 相机视场仿真（3D 场景与交互、扫描工具），见 `simulation/README.md` |
 | `train.py`、`evaluate.py` | 训练与批量评估 |

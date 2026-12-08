@@ -28,16 +28,10 @@
 from __future__ import annotations
 
 import math
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
-
-# 支持从 simulation 目录直接运行脚本，同时复用项目的塔位数据。
-PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
-if PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, PROJECT_ROOT)
 
 from common.field import BLUE, PEDESTAL_HEIGHT, PEDESTAL_R, RED, SITE, SITES
 
