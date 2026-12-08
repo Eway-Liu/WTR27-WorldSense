@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 # 可以逐队单独调整的 BR 性能参数：移动速度和各原子动作的耗时
 PERF_KEYS = ("robot_speed", "climb_time", "pick_time", "place_base_time", "place_middle_time",
-             "place_top_time", "flip_time", "stone_pick_time", "stone_place_time")
+             "place_top_time", "flip_time", "stone_pick_time", "stone_place_time", "return_time")
 
 
 def perf_factors(p):
@@ -22,13 +22,13 @@ def random_perf(rng, spread):
 
 
 def action_perf_key(action, has_base=False):
-    """动作对应的性能参数名；丢弃、还料耗时不受性能系数影响，返回 None。"""
+    """动作对应的性能参数名；丢弃（远程暂停）耗时不受性能系数影响，返回 None。"""
     kind = action[0]
     if kind == "place":
         return "place_middle_time" if has_base else "place_base_time"
     return {"pick": "pick_time", "top": "place_top_time", "flip": "flip_time",
             "pick_stone": "stone_pick_time", "stone": "stone_place_time",
-            "climb": "climb_time"}.get(kind)
+            "climb": "climb_time", "return": "return_time"}.get(kind)
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,8 @@ class Config:
     # BR
     robot_radius: float = 350.0  # mm
     robot_speed: float = 1500.0   # mm/s，全向
+    turn_speed: float = 3.14      # rad/s，车头航向的转向速度（全向底盘，航向独立于移动方向）
+    face_tolerance: float = 0.35  # rad，建塔处 / 传递区 / 基座动作要求车头朝向目标的误差上限
     reach: float = 900.0          # 机器人中心到目标中心的最大操作距离（mm）
     carry_limit: int = 2
     arrive_time: float = 6.0      # 开局从启动区到达 L1 的耗时

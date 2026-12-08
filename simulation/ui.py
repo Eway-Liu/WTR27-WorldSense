@@ -54,7 +54,7 @@ def label(a):
 
 
 def options(sim, team):
-    """人工操作当前可用的交互：{按键: 原子动作}。E 取离得最近的目标。"""
+    """人工操作当前可用的交互：{按键: 原子动作}。E 取离得最近的目标。不要求车头已对准，执行前会自动转向。"""
     r = sim.robots[team]
     if r.action is not None:
         return {}
@@ -62,22 +62,22 @@ def options(sim, team):
     dist = lambda p: math.hypot(r.x - p[0], r.y - p[1])
     for a, p in ((("stone",), PEDESTAL), (("pick_stone",), (-9, -9)),
                  (("pick", BLOCK), TRANSFER[team])):
-        if sim.can(team, a):
+        if sim.can(team, a, False):
             e.append((dist(p) if a[0] != "pick_stone" else -1, a))
     flips = []
     for s in SITES:
         for kind in ("top", "place"):
-            if sim.can(team, (kind, s.id)):
+            if sim.can(team, (kind, s.id), False):
                 e.append((dist((s.x, s.y)), (kind, s.id)))
-        if sim.can(team, ("flip", s.id)):
+        if sim.can(team, ("flip", s.id), False):
             flips.append((dist((s.x, s.y)), ("flip", s.id)))
     if e:
         out[pygame.K_e] = min(e)[1]
-    if sim.can(team, ("pick", TOP)):
+    if sim.can(team, ("pick", TOP), False):
         out[pygame.K_r] = ("pick", TOP)
     if flips:
         out[pygame.K_f] = min(flips)[1]
-    if sim.can(team, ("climb",)):
+    if sim.can(team, ("climb",), False):
         out[pygame.K_SPACE] = ("climb",)
     return out
 
@@ -96,10 +96,16 @@ class Human:
 
     def command(self, sim, held):
         opts = options(sim, self.team)
-        if sim.robots[self.team].action is None and self.queued is not None:
+        r = sim.robots[self.team]
+        if r.action is None and self.queued is not None:
             key, self.queued = self.queued, None
             if key in opts:
-                return Command(action=opts[key])
+                a = opts[key]
+                if sim.facing(self.team, a):
+                    return Command(action=a)
+                self.queued = key   # 先原地转向目标，转到位后再执行
+                p = sim.action_point(self.team, a)
+                return Command(face=math.atan2(p[1] - r.y, p[0] - r.x))
         return Command(move=(sum(MOVE[k][0] for k in held if k in MOVE),
                              sum(MOVE[k][1] for k in held if k in MOVE)))
 

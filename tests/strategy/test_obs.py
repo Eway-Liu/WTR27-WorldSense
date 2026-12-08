@@ -134,3 +134,20 @@ def test_mask_is_in_network_frame():
     own = [i for i in range(N_SITES) if SITES[i].owner == RED]
     assert all(net[PLACE_BLOCK + i] for i in own)
     assert gaze_to_real(BLUE, gaze_to_real(BLUE, GAZE_SITE + 1)) == GAZE_SITE + 1
+
+
+def test_pedestal_is_relative_to_own_colour():
+    from strategy.obs import PEDESTAL
+    red, blue = initial(RED), initial(BLUE)
+    red.pedestal[:] = [0.1, 0.7, 0.2]      # 红方看：多半是本方
+    blue.pedestal[:] = [0.1, 0.2, 0.7]     # 蓝方看：多半是本方
+    a, b = encode(red, CFG), encode(blue, CFG)
+    np.testing.assert_allclose(a[PEDESTAL], [0.1, 0.7, 0.2])
+    np.testing.assert_allclose(b[PEDESTAL], [0.1, 0.7, 0.2])
+
+
+def test_switched_status_is_encoded_apart_from_aborted():
+    ws = initial(RED)
+    ws.me.last = MacroStatus(PICK_BLOCK, 0, "switched", 1.0, 2.0)
+    status = encode(ws, CFG)[LAST][MACRO_DIM:MACRO_DIM + len(STATUSES)]
+    assert status.tolist() == [s == "switched" for s in STATUSES] and "aborted" in STATUSES

@@ -43,7 +43,7 @@ def aim(sim, team, ws, gaze, pilot):
         return _bearing(sim, team, fixed[gaze]), False
     # GAZE_AUTO：到了操作位（或动作进行中）看动作目标，赶路时看路线下一点，其余保持不动
     target = pilot.target()
-    if target is not None and (sim.robots[team].action is not None or sim.positioned(team, pilot.action)):
+    if target is not None and (sim.robots[team].action is not None or sim.in_place(team, pilot.action)):
         return _bearing(sim, team, target), False
     if pilot.route:
         return _bearing(sim, team, pilot.route[0][2:]), False

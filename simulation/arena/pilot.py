@@ -219,13 +219,13 @@ class Pilot:
         return None
 
     def set(self, sim, decision):
-        """同一高层动作只更新注视目标返回 False；否则切换（旧动作记为中断）并返回 True。"""
+        """同一高层动作只更新注视目标返回 False；否则切换（旧动作记为 switched）并返回 True。"""
         m = decision.macro
         if self.macro == m:
             self.gaze = decision.gaze
             return False
         if self.macro is not None:
-            self._end(sim, False, "aborted")  # 先结束旧动作，状态里记的是旧注视目标
+            self._end(sim, False, "switched")  # 先结束旧动作，状态里记的是旧注视目标
         self.gaze = decision.gaze
         self.macro, self.t0 = m, sim.t
         self.fired = False
@@ -322,11 +322,14 @@ class Pilot:
         if sim.t - self.t0 > MACRO_TIMEOUT:
             self._end(sim, False)
             return Command()
-        # 到位就尝试，成败由仿真在执行时判定
-        if sim.positioned(self.team, a):
-            self.fired, self.n_events = True, len(sim.events)
+        # 到位就尝试，成败由仿真在执行时判定；站到位但车头没对准目标时先原地转向
+        if sim.in_place(self.team, a):
             self.route = None
-            return Command(action=a)
+            if sim.positioned(self.team, a):
+                self.fired, self.n_events = True, len(sim.events)
+                return Command(action=a)
+            p = sim.action_point(self.team, a)
+            return Command(face=math.atan2(p[1] - r.y, p[0] - r.x))
 
         # 被挡住时：先绕开对方重新规划；还不行就随机让一下再换操作位
         pos = (r.x, r.y, r.level)

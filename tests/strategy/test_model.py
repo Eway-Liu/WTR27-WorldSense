@@ -86,7 +86,7 @@ def test_checkpoint_records_architecture(tmp_path):
     net = Net(64)
     path = tmp_path / "m.pt"
     torch.save({"model": net.state_dict(), "arch": net.arch()}, path)
-    assert net.arch()["obs_version"] == OBS_VERSION == 5 and net.arch()["n_gazes"] == 17
+    assert net.arch()["obs_version"] == OBS_VERSION == 6 and net.arch()["n_gazes"] == 17
     assert load_policy(path).net.hidden == 64
     obs, mask = batch(2, 3)
     assert torch.equal(load_policy(path).net(obs, mask)[0], net.eval()(obs, mask)[0])

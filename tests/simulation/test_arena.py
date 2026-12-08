@@ -27,7 +27,16 @@ def ready(team=RED, items=(), near=None, level=1):
     return sim
 
 
+def face(sim, team, a):
+    """把车头直接转向动作目标（测试里跳过转向过程）。"""
+    p, r = sim.action_point(team, a), sim.robots[team]
+    if p is not None:
+        d = math.hypot(p[0] - r.x, p[1] - r.y)
+        r.heading = ((p[0] - r.x) / d, (p[1] - r.y) / d)
+
+
 def do(sim, team, a):
+    face(sim, team, a)
     assert sim.start(team, a)
     while sim.robots[team].action is not None:
         sim.step({})
@@ -111,6 +120,7 @@ def test_flip_needs_a_free_hand():
 def test_losing_a_race_keeps_the_item():
     sim = ready(RED, items=[BLOCK], near=3, level=2)
     sim.towers[3].blocks = [RED]
+    face(sim, RED, ("place", 3))
     assert sim.start(RED, ("place", 3))
     sim.towers[3].blocks.append(BLUE)  # 对手抢先放了中段
     while sim.robots[RED].action is not None:
@@ -237,7 +247,7 @@ def test_human_controls(monkeypatch):
         g.handle(pygame.event.Event(pygame.KEYDOWN, key=key))
         g.handle(pygame.event.Event(pygame.KEYUP, key=key))
         g.update(0.1)
-        while me.action is not None:
+        while me.action is not None or g.ctrl[RED].queued is not None:   # 先自动转向，再执行
             g.update(0.1)
 
     def hold(key, seconds):
@@ -283,6 +293,7 @@ def test_return_into_full_transfer_fails_with_cost():
     r.x, r.y = stands(sim, RED, ("pick", BLOCK))[0][1:]
     sim.transfer[RED][BLOCK] = sim.cfg.transfer_capacity
     t0 = sim.t
+    face(sim, RED, ("return", BLOCK))
     assert sim.start(RED, ("return", BLOCK))
     while r.action is not None:
         sim.step({})
@@ -295,6 +306,7 @@ def test_failed_attempt_costs_half_the_action():
     sim = ready(items=[BLOCK], near=4)
     sim.towers[4] = Tower([BLUE, BLUE])
     t0 = sim.t
+    face(sim, RED, ("place", 4))
     assert sim.start(RED, ("place", 4))
     while sim.robots[RED].action is not None:
         sim.step({})
@@ -355,3 +367,37 @@ def test_pilot_discards_in_place_and_returns_at_transfer():
     sim = ready(items=[TOP])
     assert _run_pilot(sim, RED, RETURN_TOP)
     assert sim.transfer[RED][TOP] == 1 and sim.robots[RED].items == []
+
+
+def test_heading_turns_at_limited_speed_and_gates_actions():
+    sim = ready(items=[BLOCK], near=1)
+    r = sim.robots[RED]
+    p = sim.action_point(RED, ("place", 1))
+    want = math.atan2(p[1] - r.y, p[0] - r.x)
+    r.heading = (math.cos(want + math.pi / 2), math.sin(want + math.pi / 2))   # 侧对目标
+    assert sim.in_place(RED, ("place", 1)) and not sim.positioned(RED, ("place", 1))
+    assert not sim.start(RED, ("place", 1))
+    sim.step({RED: Command(face=want)})
+    yaw = math.atan2(r.heading[1], r.heading[0])
+    turned = abs((yaw - want - math.pi / 2 + math.pi) % (2 * math.pi) - math.pi)
+    assert turned == pytest.approx(sim.cfg.turn_speed * sim.cfg.dt)
+    for _ in range(10):
+        sim.step({RED: Command(face=want)})
+    assert sim.positioned(RED, ("place", 1))
+
+
+def test_heading_independent_of_motion():
+    sim = ready()
+    r = sim.robots[RED]
+    r.heading = (1.0, 0.0)
+    x0 = r.x
+    sim.step({RED: Command(move=(-1.0, 0.0), face=0.0)})   # 向南平移，车头保持朝北
+    assert r.x < x0 and r.heading == pytest.approx((1.0, 0.0))
+    sim.step({RED: Command(move=(0.0, -1.0))})            # 不给航向：朝移动方向转
+    assert math.atan2(r.heading[1], r.heading[0]) == pytest.approx(-sim.cfg.turn_speed * sim.cfg.dt)
+
+
+def test_return_time_scales_with_perf():
+    sim = Sim(perf=({"return_time": 2.0}, 1.0))
+    assert sim.duration(RED, ("return", BLOCK)) == pytest.approx(sim.cfg.return_time / 2)
+    assert sim.duration(BLUE, ("return", BLOCK)) == pytest.approx(sim.cfg.return_time)

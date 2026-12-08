@@ -47,7 +47,7 @@ def test_same_macro_keeps_route_and_clock():
     assert pilot.route is route and pilot.t0 == t0
     assert pilot.status.current.gaze == GAZE_SITE + 4
     assert pilot.set(sim, Decision(WAIT)) is True
-    assert pilot.status.last.status == "aborted"
+    assert pilot.status.last.status == "switched"
 
 
 def test_finished_macro_restarts_fresh():
@@ -155,11 +155,11 @@ def test_gaze_auto_faces_target_at_stand_and_during_action():
     assert aim(sim, RED, ws, GAZE_AUTO, pilot) == (None, False)
 
 
-def test_aborted_status_keeps_old_gaze():
+def test_switched_status_keeps_old_gaze():
     sim, ws, pilot = make()
     pilot.set(sim, Decision(WAIT, GAZE_SITE + 4))
     pilot.set(sim, Decision(PLACE_BLOCK + 4, GAZE_SELF))
-    assert pilot.status.last.status == "aborted" and pilot.status.last.gaze == GAZE_SITE + 4
+    assert pilot.status.last.status == "switched" and pilot.status.last.gaze == GAZE_SITE + 4
     assert pilot.status.current.gaze == GAZE_SELF
 
 
@@ -211,3 +211,22 @@ def test_gaze_self_takes_nearer_side_and_mirrors():
         sim.robots[team].gimbal = 0.0   # 正前方恰好平局：按队伍侧
         sim._gimbal(sim.robots[team], cmd)
         assert sim.robots[team].gimbal * side > 0
+
+
+def test_pilot_turns_to_target_before_acting():
+    from simulation.arena.pilot import stands
+    sim, ws, pilot = make()
+    r = sim.robots[RED]
+    r.items = [BLOCK]
+    lv, r.x, r.y = next(s for s in stands(sim, RED, ("place", 4)) if s[0] == 1)
+    p = sim.action_point(RED, ("place", 4))
+    away = math.atan2(r.y - p[1], r.x - p[0])
+    r.heading = (math.cos(away), math.sin(away))       # 背对目标
+    pilot.set(sim, Decision(PLACE_BLOCK + 4))
+    cmd = pilot.command(sim, ws)
+    assert cmd.action is None and cmd.face is not None and cmd.move == (0.0, 0.0)
+    for _ in range(20):
+        tick(sim, pilot, ws)
+        if r.action is not None:
+            break
+    assert r.action == ("place", 4) and sim.facing(RED, ("place", 4))

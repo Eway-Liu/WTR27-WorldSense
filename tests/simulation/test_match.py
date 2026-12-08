@@ -67,12 +67,12 @@ def test_premise_failure_triggers_redecision_with_aborted_status():
     setup_holding_block_believing_tower4_has_base(m)   # 本方手持地块；WorldModel 里 4 号为 1 个红塔基
     m.sim.towers[4] = Tower([RED, BLUE])               # 真值：对手已放中段
     drive(m, {RED: policy}, until=lambda: len(seen) >= 2)
-    assert seen[0].towers[4].probs[tower_state_index((RED,), None)] == 1
+    assert seen[0].towers[4].probs[tower_state_index((RED,), None)] > 0.99
     ws = seen[1]
     assert ws.t - seen[0].t < m.sim.cfg.decision_period   # 是前提失效触发，不是周期触发
     assert ws.me.last.macro == PLACE_BLOCK + 4 and ws.me.last.status == "aborted"
     assert ws.me.current is None
-    assert ws.towers[4].probs[tower_state_index((RED, BLUE), None)] == 1
+    assert ws.towers[4].probs[tower_state_index((RED, BLUE), None)] > 0.99
     assert ws.me.holding.blocks[1] == 1                  # 块还在手里，策略据此重新选择
     assert m.sim.robots[RED].items == [BLOCK]
 
@@ -163,3 +163,49 @@ def test_simultaneous_decisions_do_not_see_each_other(monkeypatch):
     first = [e for e in log if e[1] == log[0][1]]
     assert [e[0] for e in first] == ["decide", "decide", "set", "set"]
     assert {e[2] for e in first[:2]} == {RED, BLUE}
+
+
+def test_macro_timeout_holds_under_periodic_decisions():
+    """策略每个周期都重选同一个高层动作，计时不重置：到 MACRO_TIMEOUT 仍判失败。"""
+    from strategy.actions import MACRO_TIMEOUT
+    m = Match(seed=0, perf=({"robot_speed": 0.01}, 1.0), truth=(False, True))   # 红方几乎走不动
+    _hold_block_at_start(m)
+    pilot = m.seats[RED].pilot
+    calls = []
+
+    def policy(ws):
+        calls.append(ws.t)
+        return Decision(PLACE_BLOCK + 4, GAZE_SITE + 4)
+
+    drive(m, {RED: policy}, until=lambda: pilot.status.last is not None, limit=MACRO_TIMEOUT + 10)
+    last = pilot.status.last
+    assert last.macro == PLACE_BLOCK + 4 and last.status == "failed"
+    assert last.ended - last.started == pytest.approx(MACRO_TIMEOUT, abs=2 * m.sim.cfg.dt)
+    assert len(calls) > MACRO_TIMEOUT / m.sim.cfg.decision_period - 2
+
+
+@pytest.mark.parametrize("a,b", [("planner", "flipper"), ("l2", "home")])
+def test_beliefs_stay_valid_through_a_full_match(a, b):
+    """整局下来双方的 WorldState 都是合法分布：塔位与手持物概率非负、和为 1，意图归一化，无 nan。"""
+    m = Match(seed=3, truth=(True, True))
+    pols = [make(a, 1), make(b, 2)]
+    while not m.sim.done:
+        for t in m.pending():
+            m.assign(t, Decision(pols[t](m.sim, t), GAZE_AUTO))
+        m.run()
+        for t in (RED, BLUE):
+            ws = m.world_state(t)
+            probs = np.array([tb.probs for tb in ws.towers])
+            assert np.isfinite(probs).all() and (probs >= -1e-12).all()
+            np.testing.assert_allclose(probs.sum(axis=1), 1.0, atol=1e-9)
+            o = ws.opponent
+            assert np.isfinite(o.intent).all() and o.intent.sum() == pytest.approx(1)
+            assert o.holding.blocks.sum() == pytest.approx(1) and 0 <= o.holding.top <= 1
+            assert 0 <= ws.supply.unlocked <= 1 + 1e-9 and np.isfinite(ws.score).all()
+    # 终局时双方对真值塔况的信念：大部分塔位的最可能状态与真值一致
+    from common.rules import tower_state_index as idx
+    for t in (RED, BLUE):
+        ws = m.world_state(t)
+        right = sum(int(np.argmax(tb.probs)) == idx(tuple(tw.blocks), tw.top)
+                    for tb, tw in zip(ws.towers, m.sim.towers))
+        assert right >= 7

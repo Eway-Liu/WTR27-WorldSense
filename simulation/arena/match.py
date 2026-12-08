@@ -32,7 +32,7 @@ class Seat:
         yaw = math.atan2(-team_side(team), 0.0)  # 开局面向场地中线
         start = (*START[team], yaw)
         self.localizer = Localizer(start)
-        self.world = WorldModel(team, cfg, start)
+        self.world = WorldModel(team, cfg, start, opponent_start=START[1 - team])
         self.ws = self.world.state()
         self.last_decision = -math.inf
         self.uses_truth = False  # 真值策略：只在动作结束或真值前提失效时重新决策

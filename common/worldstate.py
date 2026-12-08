@@ -38,7 +38,7 @@ class Holding:
 class MacroStatus:
     macro: int
     gaze: int
-    status: str          # "running" / "ok" / "failed" / "aborted"
+    status: str          # "running" / "ok" / "failed" / "aborted"（前提失效） / "switched"（策略主动换动作）
     started: float
     ended: float | None
 

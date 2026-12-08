@@ -94,6 +94,11 @@ def test_pedestal_and_transfer_one_hot():
     assert len(tr.blocks) == n and tr.blocks[2] == 1.0 and tr.tops[1] == 1.0 and tr.stone == 1.0
 
 
+def _unit(dx, dy):
+    d = math.hypot(dx, dy)
+    return dx / d, dy / d
+
+
 def test_arriving_robot_sees_nothing():
     sim = Sim(seed=0)
     det = observe(sim)
@@ -109,6 +114,8 @@ def test_self_info_reports_finished_actions_once():
     src = SelfInfoSource()
     first = src.make(sim, RED, None, None, 3)
     assert first.odometry is None and first.gaze == 3 and first.finished == []
+    s1 = SITES[1]
+    sim.robots[RED].heading = _unit(s1.x - x, s1.y - y)
     assert sim.start(RED, ("place", 1))
     while sim.robots[RED].action is not None:
         sim.step({})
@@ -150,6 +157,7 @@ def test_pick_record_survives_transfer_leaving_view():
     assert any(t.owner == RED for t in det.transfers)
     wm.update(det)
     assert wm.state().supply.blocks == 2
+    r.heading = _unit(TRANSFER[RED][0] - r.x, TRANSFER[RED][1] - r.y)
     assert sim.start(RED, ("pick", BLOCK))
     while r.action is not None:
         wm.update(front.observe(sim, RED)[0])

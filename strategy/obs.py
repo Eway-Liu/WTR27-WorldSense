@@ -17,13 +17,13 @@ from common.worldstate import INTENT_KINDS, INTENT_OTHERS, N_INTENTS, intent_ind
 from .actions import MACRO_TIMEOUT, MIRROR, N_GAZES, N_MACROS, N_SITES, PLACE_BLOCK, gaze_to_real, to_real
 from .mask import mask
 
-OBS_VERSION = 5  # 观测的含义或顺序变了就加一，旧模型会拒绝加载
+OBS_VERSION = 6  # 观测的含义或顺序变了就加一，旧模型会拒绝加载
 
 SPEED_SCALE, TIME_SCALE = 2000.0, 5.0  # 性能参数的归一化：速度 mm/s、动作耗时 s
 POS_SCALE = 3000.0   # 位置的归一化（mm）
 AGE_SCALE = 60.0     # "距上次看到 / 观测的时间"的归一化与上限（s）
 SCORE_SCALE = 500.0
-STATUSES = ("running", "ok", "failed", "aborted")
+STATUSES = ("running", "ok", "failed", "aborted", "switched")
 
 N_KINDS = 11                         # 高层动作的类别数（三类建塔处动作不分建塔处）
 MACRO_DIM = N_KINDS + N_SITES        # 类别 one-hot + 目标建塔处 one-hot

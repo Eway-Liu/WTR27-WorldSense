@@ -1,7 +1,8 @@
 """比赛仿真核心：两台 BR、按时间表投放的 TR、建塔/翻转/五色石规则与计分。
 
-机器人每个 tick 接收一个 Command（移动方向 + 可选的交互动作）。交互动作有耗时，
+机器人每个 tick 接收一个 Command（移动方向 + 可选的交互动作 + 车头目标航向 + 云台）。交互动作有耗时，
 期间不能移动；动作结束时重新检查前提条件，被对手抢先则失败，物品留在手里。
+底盘是全向的：车头航向独立于移动方向，以 turn_speed 转向；建塔处、传递区、基座上的动作要求车头朝向目标。
 
 动作用元组表示：
     ("pick", "block" | "top")   从本队传递区拿取
@@ -33,6 +34,7 @@ class Command:
     action: Optional[tuple] = None
     gimbal: Optional[float] = None
     gimbal_self: bool = False
+    face: Optional[float] = None   # 车头目标航向（绝对方位角）；None 时移动中朝向移动方向，静止时保持
 
 
 @dataclass
@@ -52,7 +54,7 @@ class Robot:
     action: Optional[tuple] = None
     left: float = 0.0   # 当前动作剩余时间
     total: float = 0.0  # 当前动作总时长
-    heading: tuple = (1.0, 0.0)  # 最近一次移动方向
+    heading: tuple = (1.0, 0.0)  # 车头朝向（单位向量），独立于移动方向
     gimbal: float = 0.0          # 云台相对车头的转角
     gimbal_self: bool = False    # 是否正对本机载物位
 
@@ -113,8 +115,6 @@ class Sim:
     def duration(self, team, a):
         if a[0] == "discard":
             return self.cfg.discard_pause_time  # 固定，不受性能系数影响
-        if a[0] == "return":
-            return self.cfg.return_time
         if a[0] == "fail":
             return self.cfg.fail_time_ratio * self.duration(team, a[1])
         has_base = a[0] == "place" and bool(self.towers[a[1]].blocks)
@@ -128,8 +128,34 @@ class Sim:
         r = self.robots[team]
         return math.atan2(r.heading[1], r.heading[0]) + r.gimbal
 
+    def action_point(self, team, a):
+        """动作作用的坐标（建塔处 / 传递区 / 基座），丢弃与上下 L2 返回 None。"""
+        kind = a[0]
+        if kind in ("pick", "pick_stone", "return"):
+            return TRANSFER[team]
+        if kind == "stone":
+            return PEDESTAL
+        if kind in ("place", "top", "flip"):
+            return SITES[a[1]].x, SITES[a[1]].y
+        return None
+
+    def facing(self, team, a):
+        """车头是否朝向动作目标（没有目标的动作恒为 True）。"""
+        p = self.action_point(team, a)
+        if p is None:
+            return True
+        r = self.robots[team]
+        if math.hypot(p[0] - r.x, p[1] - r.y) < 1e-6:
+            return True
+        diff = math.atan2(p[1] - r.y, p[0] - r.x) - math.atan2(r.heading[1], r.heading[0])
+        return abs((diff + math.pi) % (2 * math.pi) - math.pi) <= self.cfg.face_tolerance + 1e-9
+
     def positioned(self, team, a):
-        """只看站位、平台与忙闲：机器人此刻能否开始尝试动作 a。"""
+        """站位、平台、忙闲与车头朝向：机器人此刻能否开始尝试动作 a。"""
+        return self.in_place(team, a) and self.facing(team, a)
+
+    def in_place(self, team, a):
+        """只看站位、平台与忙闲（不看车头朝向）。"""
         r = self.robots[team]
         if r.action is not None:
             return False
@@ -149,9 +175,9 @@ class Sim:
             return r.level == site.level or site.level == 2
         return r.level == site.level
 
-    def can(self, team, a):
-        """positioned 且目标与手持物条件也满足。"""
-        if not self.positioned(team, a):
+    def can(self, team, a, need_facing=True):
+        """positioned 且目标与手持物条件也满足；need_facing=False 时不要求车头已对准（人工操作会先自动转向）。"""
+        if not (self.positioned(team, a) if need_facing else self.in_place(team, a)):
             return False
         r, c = self.robots[team], self.cfg
         kind = a[0]
@@ -275,11 +301,22 @@ class Sim:
 
     @staticmethod
     def _move_to(r, x, y):
-        dx, dy = x - r.x, y - r.y
-        length = math.hypot(dx, dy)
-        if length > 1e-6:
-            r.heading = (dx / length, dy / length)
         r.x, r.y = x, y
+
+    def _turn(self, r, cmd):
+        """车头以不超过 turn_speed*dt 的步长转向目标航向。"""
+        target = cmd.face
+        if target is None:
+            dx, dy = cmd.move
+            if math.hypot(dx, dy) < 1e-9:
+                return
+            target = math.atan2(dy, dx)
+        yaw = math.atan2(r.heading[1], r.heading[0])
+        side = team_side(r.team)   # 在本队视角下归一化，正后方的目标两队互为镜像地转
+        diff = side * ((side * (target - yaw) + math.pi) % (2 * math.pi) - math.pi)
+        step = self.cfg.turn_speed * self.cfg.dt
+        yaw += max(-step, min(step, diff))
+        r.heading = (math.cos(yaw), math.sin(yaw))
 
     def _move(self, r, mv):
         dx, dy = mv
@@ -353,6 +390,7 @@ class Sim:
                 if r.left <= 1e-9:
                     self._finish(r)
                 continue
+            self._turn(r, cmd)
             if cmd.action is not None and self.start(team, cmd.action):
                 continue
             self._move(r, cmd.move)
