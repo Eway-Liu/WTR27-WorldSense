@@ -22,10 +22,10 @@ import time
 import numpy as np
 import torch
 
-from common.config import random_perf
+from common.config import Config, random_perf
 from simulation.arena.baselines import NAMES, make
 from simulation.arena.match import Match, play
-from strategy.actions import to_real
+from strategy.actions import GAZE_AUTO, Decision, gaze_to_real, to_real
 from strategy.model import Net, NetPolicy, build
 from strategy.obs import encode, encode_mask
 
@@ -53,7 +53,10 @@ def _net(state, hidden):
 
 
 def collect(args):
-    """打 n_games 整局，返回学习方每条决策序列的 (obs, mask, act, logp, val, rew, t)。"""
+    """打 n_games 整局，返回学习方每条决策序列的 (obs, mask, macro, gaze, logp, val, rew, t)。
+
+    macro / gaze 为网络视角编号，logp 为两个头的对数概率之和。
+    """
     state, snapshots, hidden, n_games, seed = args
     torch.set_num_threads(1)
     rng = random.Random(seed)
@@ -71,7 +74,8 @@ def collect(args):
                 ctrl[1 - side] = make(rng.choice(NAMES), rng.randrange(1 << 30))
         perf = [1.0, 1.0]
         perf[1 - side] = random_perf(rng, OPP_PERF)
-        games.append({"m": Match(seed=rng.randrange(1 << 30), perf=perf), "ctrl": ctrl,
+        truth = tuple(not isinstance(c, int) for c in ctrl)  # 规则基线读真值，只在动作结束或真值前提失效时决策
+        games.append({"m": Match(seed=rng.randrange(1 << 30), perf=perf, truth=truth), "ctrl": ctrl,
                       "traj": {t: [] for t in (0, 1) if ctrl[t] == 0}, "diff": [0, 0],
                       "h": [torch.zeros(1, 1, hidden) for _ in (0, 1)]})  # 每队的 GRU 隐状态
 
@@ -89,32 +93,34 @@ def collect(args):
                 if isinstance(g["ctrl"][t], int):
                     req.append((g, t))
                 else:
-                    todo.append((m, t, g["ctrl"][t](m.sim, t)))
+                    todo.append((m, t, Decision(g["ctrl"][t](m.sim, t), GAZE_AUTO)))
         for k in range(len(nets)):
             batch = [(g, t) for g, t in req if g["ctrl"][t] == k]
             if not batch:
                 continue
-            obs = np.stack([encode(g["m"].sim, t) for g, t in batch])
-            msk = np.stack([encode_mask(g["m"].sim, t) for g, t in batch])
+            wss = [(g["m"].world_state(t), g["m"].sim.cfg) for g, t in batch]
+            obs = np.stack([encode(ws, cfg) for ws, cfg in wss])
+            msk = np.stack([encode_mask(ws, cfg) for ws, cfg in wss])
             with torch.no_grad():
-                logits, val, h = nets[k](torch.from_numpy(obs)[:, None], torch.from_numpy(msk)[:, None],
-                                         torch.cat([g["h"][t] for g, t in batch], 1))
-                dist = torch.distributions.Categorical(logits=logits[:, 0])
-                act = dist.sample()
-                logp, val = dist.log_prob(act), val[:, 0]
+                logits, gaze_logits, val, h = nets[k](torch.from_numpy(obs)[:, None], torch.from_numpy(msk)[:, None],
+                                                      torch.cat([g["h"][t] for g, t in batch], 1))
+                dm = torch.distributions.Categorical(logits=logits[:, 0])
+                dg = torch.distributions.Categorical(logits=gaze_logits[:, 0])
+                act, gaze = dm.sample(), dg.sample()
+                logp, val = dm.log_prob(act) + dg.log_prob(gaze), val[:, 0]
             for i, (g, t) in enumerate(batch):
                 sim = g["m"].sim
                 g["h"][t] = h[:, i:i + 1]
-                todo.append((g["m"], t, to_real(t, int(act[i]))))
+                todo.append((g["m"], t, Decision(to_real(t, int(act[i])), gaze_to_real(t, int(gaze[i])))))
                 if k:
                     continue
                 traj, d = g["traj"][t], diff(sim, t)
                 if traj:
-                    traj[-1][5] = (d - g["diff"][t]) / REWARD_SCALE
+                    traj[-1][6] = (d - g["diff"][t]) / REWARD_SCALE
                 g["diff"][t] = d
-                traj.append([obs[i], msk[i], int(act[i]), float(logp[i]), float(val[i]), 0.0, sim.t])
-        for m, t, a in todo:
-            m.assign(t, a)
+                traj.append([obs[i], msk[i], int(act[i]), int(gaze[i]), float(logp[i]), float(val[i]), 0.0, sim.t])
+        for m, t, d in todo:
+            m.assign(t, d)
         for g in live:
             sim = g["m"].sim
             if not sim.done:
@@ -122,7 +128,7 @@ def collect(args):
             for t, traj in g["traj"].items():
                 if traj:
                     d = diff(sim, t)
-                    traj[-1][5] = (d - g["diff"][t]) / REWARD_SCALE + WIN_BONUS * np.sign(d)
+                    traj[-1][6] = (d - g["diff"][t]) / REWARD_SCALE + WIN_BONUS * np.sign(d)
                     out.append(tuple(np.array(x) for x in zip(*traj)))
         live = [g for g in live if not g["m"].sim.done]
     return out
@@ -173,7 +179,7 @@ def gae(rew, val, t):
 def update(net, opt, episodes, device):
     """每条决策序列作为一个整体过 GRU（从零隐状态算起），不同长度的序列补齐后按 keep 取有效步。"""
     n, steps = len(episodes), max(len(e[2]) for e in episodes)
-    advs = [gae(e[5], e[4], e[6]) for e in episodes]
+    advs = [gae(e[6], e[5], e[7]) for e in episodes]
     flat = np.concatenate(advs)
     mean, std = flat.mean(), flat.std() + 1e-8
 
@@ -186,22 +192,25 @@ def update(net, opt, episodes, device):
     obs = pad([e[0] for e in episodes], np.float32)
     msk = pad([e[1] for e in episodes], bool, True)
     act = pad([e[2] for e in episodes], np.int64)
-    logp = pad([e[3] for e in episodes], np.float32)
+    gaze = pad([e[3] for e in episodes], np.int64)
+    logp = pad([e[4] for e in episodes], np.float32)
     adv = pad([(a - mean) / std for a in advs], np.float32)
-    ret = pad([a + e[4] for a, e in zip(advs, episodes)], np.float32)
+    ret = pad([a + e[5] for a, e in zip(advs, episodes)], np.float32)
     keep = pad([np.ones(len(e[2]), bool) for e in episodes], bool, False)
     net.train()
     for _ in range(EPOCHS):
         for idx in torch.randperm(n, device=device).split(MINIBATCH):
             k = keep[idx]
-            logits, v, _ = net(obs[idx], msk[idx])
-            dist = torch.distributions.Categorical(logits=logits[k])
-            log_ratio = dist.log_prob(act[idx][k]) - logp[idx][k]
+            logits, gaze_logits, v, _ = net(obs[idx], msk[idx])
+            dm = torch.distributions.Categorical(logits=logits[k])
+            dg = torch.distributions.Categorical(logits=gaze_logits[k])
+            # 一次决策 = 高层动作与注视目标两个独立选择：比率用两头对数概率之和，熵也取两头之和
+            log_ratio = dm.log_prob(act[idx][k]) + dg.log_prob(gaze[idx][k]) - logp[idx][k]
             ratio = log_ratio.exp()
             a = adv[idx][k]
             pi_loss = -torch.min(ratio * a, ratio.clamp(1 - CLIP, 1 + CLIP) * a).mean()
             v_loss = (v[k] - ret[idx][k]).pow(2).mean()
-            ent = dist.entropy().mean()
+            ent = (dm.entropy() + dg.entropy()).mean()
             loss = pi_loss + VF_COEF * v_loss - ENT_COEF * ent
             opt.zero_grad()
             loss.backward()
@@ -212,7 +221,7 @@ def update(net, opt, episodes, device):
     return {"steps": len(flat), "v_loss": v_loss.item(), "entropy": ent.item(),
             "kl": -log_ratio.mean().item(),
             "clip_frac": ((ratio - 1).abs() > CLIP).float().mean().item(),
-            "ep_return": float(np.mean([e[5].sum() for e in episodes]))}
+            "ep_return": float(np.mean([e[6].sum() for e in episodes]))}
 
 
 def cpu_state(net):
@@ -263,20 +272,29 @@ def main():
             ck.update(opt=opt.state_dict(), best=best, snapshots=snapshots, best_state=best_state)
         torch.save(ck, path)
 
+    cfg = Config()
     t0 = time.time()
     with mp.get_context("spawn").Pool(args.workers) as pool:
         while time.time() - t0 < args.hours * 3600:
             state = cpu_state(net)
             jobs = [(state, rng.sample(snapshots, min(2, len(snapshots))), net.hidden, args.games,
                      rng.randrange(1 << 30)) for _ in range(args.workers)]
+            tc = time.time()
             episodes = [e for part in pool.map(collect, jobs) for e in part]
+            tc = time.time() - tc
             info = update(net, opt, episodes, device)
             it, steps = it + 1, steps + info["steps"]
             hours = (time.time() - t0) / 3600
+            # 采样吞吐量：学习方的决策数、仿真 tick 数（每局都打满全场）按采样阶段的墙钟时间计
+            dps = info["steps"] / tc
+            tps = len(jobs) * args.games * round(cfg.match_time / cfg.dt) / tc
             for k in ("v_loss", "entropy", "ep_return", "kl", "clip_frac"):
                 tb.add_scalar(f"train/{k}", info[k], steps)
+            tb.add_scalar("perf/decisions_per_s", dps, steps)
+            tb.add_scalar("perf/ticks_per_s", tps, steps)
             print(f"iter {it:5d}  steps {steps:10d}  {hours:5.2f}h  return {info['ep_return']:+.2f}"
-                  f"  entropy {info['entropy']:.2f}  v_loss {info['v_loss']:.3f}", flush=True)
+                  f"  entropy {info['entropy']:.2f}  v_loss {info['v_loss']:.3f}"
+                  f"  决策/s {dps:.0f}  tick/s {tps:.0f}", flush=True)
             if it % 5 == 0:
                 snapshots = (snapshots + [cpu_state(net)])[-MAX_SNAPSHOTS:]
             if it % args.eval_every == 0:

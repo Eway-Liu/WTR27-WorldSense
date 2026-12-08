@@ -11,7 +11,7 @@ import pygame
 from common.config import Config
 from common.field import BLUE, FENCE, L1_HALF, L2_HALF, PEDESTAL, PEDESTAL_R, RED, SITE, SITES, TRANSFER, team_side
 from common.rules import BLOCK, TOP
-from strategy.actions import WAIT
+from strategy.actions import gaze_name, macro_name
 
 from .arena.match import Agent
 from .arena.pilot import primitive
@@ -45,10 +45,12 @@ def label(a):
     kind = a[0]
     if kind == "pick":
         return "拿地块" if a[1] == BLOCK else "拿天空块"
+    if kind == "return":
+        return "还地块" if a[1] == BLOCK else "还天空块"
     if kind in ("place", "top", "flip"):
         return {"place": "放地块 → {}号", "top": "放天空块 → {}号", "flip": "翻转{}号塔顶"}[kind].format(a[1])
     return {"pick_stone": "接五色石", "stone": "安放五色石", "climb": "上/下 L2",
-            "arrive": "入场"}[kind]
+            "arrive": "入场", "discard": "丢弃地块"}[kind]
 
 
 def options(sim, team):
@@ -232,17 +234,20 @@ class Game:
         self.text(self.names[r.team], cx, cy - rad - 14, 14, INK, center=True)
 
     def _target(self, c):
-        """画出 AI 当前高层动作的目标。"""
-        m = None if c.pilot is None else c.pilot.macro  # 第一个 tick 之前 Agent 还没有 Seat
-        if m is None or m == WAIT:
+        """画出 AI 当前高层动作的目标，返回"高层动作名  注视 注视目标名"。"""
+        p = c.pilot  # 第一个 tick 之前 Agent 还没有 Seat
+        if p is None or p.macro is None:
             return "等待"
+        m, intent = p.macro, f"{macro_name(p.macro)}  注视 {gaze_name(p.gaze)}"
         a = primitive(m)
+        if a is None or a[0] == "discard":  # 等待、原地丢弃没有目标点
+            return intent
         r = self.sim.robots[c.team]
-        p = (PEDESTAL if a[0] == "stone" else TRANSFER[c.team] if a[0] in ("pick", "pick_stone")
+        p = (PEDESTAL if a[0] == "stone" else TRANSFER[c.team] if a[0] in ("pick", "pick_stone", "return")
              else (SITES[a[1]].x, SITES[a[1]].y))
         pygame.draw.line(self.screen, TEAM_COL[c.team], w2s(r.x, r.y), w2s(*p), 2)
         pygame.draw.circle(self.screen, TEAM_COL[c.team], w2s(*p), 8, 2)
-        return label(a)
+        return intent
 
     def _panel(self, intents):
         sim, x, y = self.sim, PANEL_X, 20

@@ -51,3 +51,28 @@ def test_font_path_has_chinese_glyphs():
     # 缺字形时每个字都画成同一个方块；有中文字形时不同的字渲染结果不同
     glyphs = [pygame.image.tobytes(font.render(c, True, (255, 255, 255)), "RGBA") for c in "相机"]
     assert glyphs[0] != glyphs[1]
+
+
+def test_ai_intent_shows_macro_and_gaze_names(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
+    import torch
+
+    from strategy.actions import GAZE_PEDESTAL, PICK_BLOCK, Decision, gaze_name, macro_name
+    from strategy.model import Net, NetPolicy
+
+    torch.manual_seed(0)
+    try:
+        # 红方神经网络、蓝方固定的 WorldState 策略：6 s 首批送料前等待，之后拿料；8 s 时应在拿料
+        fixed = lambda ws: Decision(PICK_BLOCK if ws.supply.blocks >= 1 else 0, GAZE_PEDESTAL)
+        game = ui.Game(("神经网络", NetPolicy(Net(32))), ("fixed", fixed), seed=0)
+        for _ in range(80):
+            game.update(game.cfg.dt)
+            game.draw()
+            for c in game.ctrl:
+                p = c.pilot
+                want = "等待" if p.macro is None else f"{macro_name(p.macro)}  注视 {gaze_name(p.gaze)}"
+                assert game._target(c) == want
+        assert game._target(game.ctrl[1]) == "PICK_BLOCK  注视 PEDESTAL"
+    finally:
+        pygame.quit()

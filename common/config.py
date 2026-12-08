@@ -70,6 +70,3 @@ class Config:
     middle_points: tuple = (20, 40)
     top_points: tuple = (40, 80)
     stone_points: int = 250
-
-    # 感知：塔位与基座记忆的置信度半衰期
-    observation_half_life: float = 15.0
