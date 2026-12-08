@@ -230,3 +230,23 @@ def test_pilot_turns_to_target_before_acting():
         if r.action is not None:
             break
     assert r.action == ("place", 4) and sim.facing(RED, ("place", 4))
+
+
+def test_head_on_in_l2_corridor_unjams():
+    """L2 上基座与建塔处之间的窄通道里迎面相遇：被挡住的车沿墙每 tick 仍会滑动不到 1 mm，
+    被挡判断不能因此失效，5 s 内至少一方要开始绕行或让路。"""
+    from strategy.actions import FLIP_TOP
+    sim = Sim(seed=0)
+    sim.next_delivery = [math.inf, math.inf]
+    start = {RED: (-1099.0, 427.0), BLUE: (-1099.0, -283.0)}  # 差 1 mm 贴墙：被挡后仍沿墙缓慢滑动
+    for t, r in enumerate(sim.robots):
+        r.action, r.level = None, 2
+        r.x, r.y = start[t]
+    pilots, states = {}, {}
+    for t, site in ((RED, 7), (BLUE, 2)):
+        pilots[t], states[t] = Pilot(t, seed=t), WorldState.initial(t, Config(), *start[t], 0.0)
+        pilots[t].set(sim, Decision(FLIP_TOP + site, GAZE_AUTO))
+    for _ in range(50):
+        sim.step({t: pilots[t].command(sim, states[t]) for t in (RED, BLUE)})
+    moved = [math.hypot(r.x - start[t][0], r.y - start[t][1]) for t, r in enumerate(sim.robots)]
+    assert max(moved) > 100, moved

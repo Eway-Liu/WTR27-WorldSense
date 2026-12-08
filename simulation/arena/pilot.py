@@ -20,6 +20,7 @@ from .sim import Command
 
 WAIT_TIME = 1.0
 OPPONENT_MEMORY = 3.0  # 对手最近一次被看到在这么多秒内，仍按其位置避让
+STUCK_EPS = 5.0  # mm，一个 tick 内移动不到这个距离算没动
 
 
 def primitive(m):
@@ -333,7 +334,10 @@ class Pilot:
 
         # 被挡住时：先绕开对方重新规划；还不行就随机让一下再换操作位
         pos = (r.x, r.y, r.level)
-        self.stuck = self.stuck + 1 if pos == self.last else 0
+        # 被挡住的车沿墙每 tick 仍可能滑动不到 1 mm，按位移阈值判断，不能要求位置完全不变
+        moved = (math.inf if self.last is None or self.last[2] != pos[2]
+                 else math.hypot(pos[0] - self.last[0], pos[1] - self.last[1]))
+        self.stuck = self.stuck + 1 if moved < STUCK_EPS else 0
         self.last = pos
         if self.stuck >= 4:
             self.stuck = 0
