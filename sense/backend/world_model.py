@@ -78,11 +78,14 @@ class WorldModel:
         me.perf = dict(info.perf)
         odo = info.odometry
         if odo is not None and odo.t0 >= self._odo_t1 - ODOMETRY_TOLERANCE:
-            if odo.t1 > self._pose_t:
+            # 与定位部分重叠时，只积分定位时刻之后的那一段（按时间线性折算）
+            span = odo.t1 - odo.t0
+            frac = 1.0 if span <= 0 else min(1.0, max(0.0, (odo.t1 - max(odo.t0, self._pose_t)) / span))
+            if frac > 0:
                 c, s = math.cos(me.yaw), math.sin(me.yaw)
-                me.x += c * odo.dx - s * odo.dy
-                me.y += s * odo.dx + c * odo.dy
-                me.yaw += odo.dyaw
+                me.x += frac * (c * odo.dx - s * odo.dy)
+                me.y += frac * (s * odo.dx + c * odo.dy)
+                me.yaw += frac * odo.dyaw
             self._odo_t1 = max(self._odo_t1, odo.t1)
         for rec in sorted(info.finished, key=lambda r: r.t_end):
             key = (rec.action, rec.t_start, rec.t_end)
@@ -92,6 +95,7 @@ class WorldModel:
             self._advance(rec.t_end)
             if rec.ok:
                 self._apply_action(rec)
+                self._advance(rec.t_end)   # 腾出的空间让被容量挡住的批次在此刻送达
         self._advance(info.t)
 
     def _apply_action(self, rec):
@@ -132,7 +136,7 @@ class WorldModel:
         self._advance(det.t)
         me = self._ws.me
         loc = det.localization
-        if loc is not None and loc.t >= self._pose_t:
+        if loc is not None and loc.t >= max(self._pose_t, self._odo_t1):
             me.x, me.y, me.yaw = loc.x, loc.y, loc.yaw
             me.pose_cov = np.array(loc.cov, dtype=float)
             self._pose_t = loc.t
@@ -254,13 +258,14 @@ class WorldModel:
         sp.next_delivery = self._next_delivery
         sp.unlocked = float(self._unlocked)
         ready, eta = 0.0, self._stone_eta
+        obs = self._stone_obs
         if eta is not None and t >= eta - 1e-9:
-            eta = None
             ready = 1.0
-            if self._stone_obs is not None and self._stone_obs[0] >= self._stone_eta:
-                ready = float(self._stone_obs[1])
-        elif self._stone_obs is not None and eta is None and not self._stone_taken:
-            ready = float(self._stone_obs[1])
+            if obs is not None and obs[0] >= eta:
+                ready = float(obs[1])   # 晚于预计时刻的观测为准
+            eta = None
+        elif obs is not None and obs[1]:
+            ready, eta = 1.0, None      # 看见了五色石就是到了，不管复现的预计时刻
         if self._pedestal_owner() is not None or self._stone_taken:
             ready = 0.0
         sp.stone_eta, sp.stone_ready = eta, ready

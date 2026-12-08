@@ -106,9 +106,20 @@ def test_supply_follows_tr_schedule_and_picks():
 
 def test_tr_waits_when_capacity_full():
     wm = make()
-    wm.update_self(info(t=100.0))
+    # 不取料：6 -> 8 -> 12 -> ... 容量 6 在第三批 (2,0)+(1,1)+(2,0) 之后满，下一批被挡
+    wm.update_self(info(t=6.1))   # (2,0)
+    wm.update_self(info(t=18.1))  # (1,1)
+    wm.update_self(info(t=30.1))  # (2,0)，共 6
     s = wm.state().supply
-    assert s.blocks + s.tops <= CFG.transfer_capacity
+    assert s.blocks + s.tops == 6
+    wm.update_self(info(t=45.0))  # 下一批 (1,1) 放不下
+    s = wm.state().supply
+    assert s.blocks + s.tops == 6 and s.next_delivery <= 45.0
+    wm.update_self(info(t=50.0, finished=[ActionRecord(("pick", BLOCK), 48.0, 49.0, True),
+                                          ActionRecord(("pick", BLOCK), 49.0, 49.5, True)]))
+    s = wm.state().supply
+    assert s.blocks + s.tops == 6   # 取走 2 个后立刻补进 (1,1)
+    assert s.next_delivery == 49.5 + CFG.tr_period
 
 
 def test_transfer_observation_overrides_schedule():
@@ -199,3 +210,34 @@ def test_pedestal_and_score():
     assert st.score[0] == expected
     assert st.score[1] == CFG.carry_points * 2 and st.score_std == 0
     assert abs(st.t_remaining - (CFG.match_time - 7.1)) < 1e-9
+
+
+def test_stone_observed_before_replica_eta_is_ready():
+    wm = make()
+    wm.update(frame(t=20.0, towers=[_full(OWN_SITE), _full(PUBLIC_SITE)]))
+    blocks = np.zeros(CFG.transfer_capacity + 1)
+    blocks[0] = 1.0
+    wm.update(frame(t=22.0, transfers=[TransferObs(RED, blocks, blocks.copy(), 1.0)]))
+    s = wm.state().supply
+    assert s.stone_ready == 1 and s.stone_eta is None
+    # 早于预计时刻的"没有五色石"观测被忽略
+    wm2 = make()
+    wm2.update(frame(t=20.0, towers=[_full(OWN_SITE), _full(PUBLIC_SITE)]))
+    wm2.update(frame(t=22.0, transfers=[TransferObs(RED, blocks, blocks.copy(), 0.0)]))
+    wm2.update_self(info(t=20.0 + CFG.stone_fetch_time + 0.1))
+    assert wm2.state().supply.stone_ready == 1
+
+
+def test_partially_overlapping_odometry_is_scaled():
+    wm = make()
+    wm.update(frame(t=1.0, localization=Localization(1.0, 0.0, 0.0, 0.0, np.eye(3))))
+    wm.update_self(info(t=1.2, odometry=Odometry(0.8, 1.2, 100.0, 0.0, 0.0)))
+    assert abs(wm.state().me.x - 50.0) < 1e-9   # 只有 1.0~1.2 一半有效
+
+
+def test_stale_localization_does_not_rewind_pose():
+    wm = make()
+    wm.update_self(info(t=2.0, odometry=Odometry(1.9, 2.0, 100.0, 0.0, 0.0)))
+    x = wm.state().me.x
+    wm.update(frame(t=2.0, localization=Localization(1.5, 0.0, 0.0, 0.0, np.eye(3))))
+    assert wm.state().me.x == x
