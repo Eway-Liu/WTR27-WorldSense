@@ -1,0 +1,6 @@
+# 相机视场仿真器依赖（Python 3.10 验证过）
+# 安装：pip install -r requirements.txt
+# 说明：numpy 一般已有；matplotlib 只在 coverage_sweep.py 出图时用；pygame 用于交互界面
+numpy==2.2.6
+pygame==2.6.1
+matplotlib==3.10.9
