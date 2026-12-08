@@ -40,10 +40,10 @@ def aim(sim, team, ws, gaze, pilot):
     fixed = {GAZE_PEDESTAL: PEDESTAL, GAZE_OWN_TRANSFER: TRANSFER[team], GAZE_OPP_TRANSFER: TRANSFER[1 - team]}
     if gaze in fixed:
         return _bearing(sim, team, fixed[gaze]), False
-    # GAZE_AUTO：赶路时看前方，到了操作位看动作目标，其余保持不动
+    # GAZE_AUTO：到了操作位（或动作进行中）看动作目标，赶路时看路线下一点，其余保持不动
+    target = pilot.target()
+    if target is not None and (sim.robots[team].action is not None or sim.positioned(team, pilot.action)):
+        return _bearing(sim, team, target), False
     if pilot.route:
         return _bearing(sim, team, pilot.route[0][2:]), False
-    target = pilot.target()
-    if target is not None and sim.positioned(team, pilot.action):
-        return _bearing(sim, team, target), False
     return None, False

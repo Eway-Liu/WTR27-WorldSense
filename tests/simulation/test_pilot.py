@@ -131,11 +131,36 @@ def test_gaze_auto_follows_route_then_target():
     tick(sim, pilot, ws)
     _, _, x, y = pilot.route[0]
     assert math.isclose(aim(sim, RED, ws, GAZE_AUTO, pilot)[0], bearing(sim, (x, y)))
-    # 站在操作位上、路线走完后朝动作目标
-    r = sim.robots[RED]
-    r.x, r.y = SITES[4].x - 300.0, SITES[4].y
-    pilot.route = None
-    assert math.isclose(aim(sim, RED, ws, GAZE_AUTO, pilot)[0], bearing(sim, (SITES[4].x, SITES[4].y)))
+
+
+def test_gaze_auto_faces_target_at_stand_and_during_action():
+    sim, ws, pilot = make()
+    sim.robots[RED].items = [BLOCK]
+    target = (SITES[0].x, SITES[0].y)
+    pilot.set(sim, Decision(PLACE_BLOCK + 0))
+    for _ in range(400):
+        cmd = pilot.command(sim, ws)
+        if cmd.action is not None:
+            break
+        sim.step({RED: cmd})
+    assert cmd.action == ("place", 0) and pilot.route is None
+    assert math.isclose(cmd.gimbal, bearing(sim, target))
+    sim.step({RED: cmd})  # 动作开始执行
+    assert sim.robots[RED].action is not None
+    cmd = pilot.command(sim, ws)
+    assert math.isclose(cmd.gimbal, bearing(sim, target))
+    while not pilot.idle:
+        sim.step({RED: pilot.command(sim, ws)})
+    assert pilot.route is None
+    assert aim(sim, RED, ws, GAZE_AUTO, pilot) == (None, False)
+
+
+def test_aborted_status_keeps_old_gaze():
+    sim, ws, pilot = make()
+    pilot.set(sim, Decision(WAIT, GAZE_SITE + 4))
+    pilot.set(sim, Decision(PLACE_BLOCK + 4, GAZE_SELF))
+    assert pilot.status.last.status == "aborted" and pilot.status.last.gaze == GAZE_SITE + 4
+    assert pilot.status.current.gaze == GAZE_SELF
 
 
 def test_scan_sweeps_within_limits():
