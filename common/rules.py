@@ -1,5 +1,5 @@
 """比赛规则里与实现无关的纯函数：建塔计分、永久解锁条件、TR 投放批次。"""
-from .field import SITES
+from .field import BLUE, RED, SITES
 
 BLOCK, TOP = "block", "top"
 
@@ -35,3 +35,17 @@ def next_batch(cfg, delivered, batch_idx):
             return nb, nt, batch_idx + 1
         batch_idx += 1
     return None
+
+
+# 塔的 15 个合法状态 (blocks, top)：空；1 块；2 块；2 块加塔顶（每种 2 块组合依次加红、蓝顶）
+_PAIRS = ((RED, RED), (RED, BLUE), (BLUE, RED), (BLUE, BLUE))
+TOWER_STATES = (((), None),
+                *(((c,), None) for c in (RED, BLUE)),
+                *((p, None) for p in _PAIRS),
+                *((p, top) for p in _PAIRS for top in (RED, BLUE)))
+N_TOWER_STATES = len(TOWER_STATES)
+_STATE_INDEX = {s: i for i, s in enumerate(TOWER_STATES)}
+
+
+def tower_state_index(blocks, top):
+    return _STATE_INDEX[(tuple(blocks), top)]
