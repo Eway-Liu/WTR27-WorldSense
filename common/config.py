@@ -49,6 +49,10 @@ class Config:
     flip_time: float = 5.0
     stone_pick_time: float = 1.5
     stone_place_time: float = 3.0
+    fail_time_ratio: float = 0.5   # 前提不满足时，失败尝试耗时占该动作正常耗时的比例
+    discard_pause_time: float = 10.0  # 丢弃地块：BR 被远程暂停，等队员取走（规则 5.1.3）
+    return_time: float = 2.0       # 把手持物放回传递区
+    decision_period: float = 1.0   # 决策层的决策周期（s）
 
     # TR：固定周期、固定顺序投放，每批为 (地块数, 天空块数)
     tr_first_delivery: float = 6.0

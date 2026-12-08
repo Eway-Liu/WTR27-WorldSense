@@ -11,6 +11,9 @@
     ("pick_stone",)             在传递区接收五色石
     ("stone",)                  把五色石放上中央基座
     ("climb",)                  L1 <-> L2
+    ("discard",)                丢弃手中地块（失误，地块作废，BR 被暂停）
+    ("return", "block" | "top") 把手持物放回本队传递区
+    ("fail", a)                 内部：站位正确但前提不满足的失败尝试，耗时为 a 的一部分
 """
 import math
 import random
@@ -21,6 +24,8 @@ from common.config import Config, action_perf_key, perf_factors
 from common.field import BLUE, L2_HALF, PEDESTAL, RED, SITES, START, TRANSFER, legal, team_side
 from common.rules import BLOCK, TOP, construction_scores, next_batch, protected  # noqa: F401
 
+from sense.rig import CameraRig
+
 from .perception import Perception
 
 
@@ -28,6 +33,8 @@ from .perception import Perception
 class Command:
     move: tuple = (0.0, 0.0)
     action: Optional[tuple] = None
+    gimbal: Optional[float] = None
+    gimbal_self: bool = False
 
 
 @dataclass
@@ -47,12 +54,16 @@ class Robot:
     action: Optional[tuple] = None
     left: float = 0.0   # 当前动作剩余时间
     total: float = 0.0  # 当前动作总时长
-    heading: tuple = (1.0, 0.0)
+    heading: tuple = (1.0, 0.0)  # 最近一次移动方向
+    gimbal: float = 0.0          # 云台相对车头的转角
+    gimbal_self: bool = False    # 是否正对本机载物位
 
 
 class Sim:
-    def __init__(self, cfg=None, seed=None, perf=(1.0, 1.0)):
+    def __init__(self, cfg=None, seed=None, perf=(1.0, 1.0), rig=None):
         self.cfg = cfg or Config()
+        self.rig = rig or CameraRig()
+        self.voided = [0, 0]               # 每队作废（被丢弃）的地块数
         self.rng = random.Random(seed)
         # 每队 BR 各性能参数的系数 {参数名: 系数}，> 1 更强：移动速度乘、动作耗时除
         self.perf = tuple(perf_factors(p) for p in perf)
@@ -106,35 +117,65 @@ class Sim:
         return self.param(team, "robot_speed")
 
     def duration(self, team, a):
+        if a[0] == "discard":
+            return self.cfg.discard_pause_time  # 固定，不受性能系数影响
+        if a[0] == "return":
+            return self.cfg.return_time
+        if a[0] == "fail":
+            return self.cfg.fail_time_ratio * self.duration(team, a[1])
         has_base = a[0] == "place" and bool(self.towers[a[1]].blocks)
         return self.param(team, action_perf_key(a, has_base))
 
     def _near(self, r, p):
         return math.hypot(r.x - p[0], r.y - p[1]) <= self.cfg.reach + 1e-9
 
-    def can(self, team, a):
-        """不考虑机器人是否正忙，动作 a 的前提条件当前是否满足。"""
-        r, c = self.robots[team], self.cfg
+    def camera_bearing(self, team):
+        """相机绝对方位角：车头方位 + 云台转角。"""
+        r = self.robots[team]
+        return math.atan2(r.heading[1], r.heading[0]) + r.gimbal
+
+    def positioned(self, team, a):
+        """只看站位、平台与忙闲：机器人此刻能否开始尝试动作 a。"""
+        r = self.robots[team]
+        if r.action is not None:
+            return False
         kind = a[0]
-        if kind == "pick":
-            return (r.level == 1 and not r.stone and len(r.items) < c.carry_limit
-                    and self.transfer[team][a[1]] > 0 and self._near(r, TRANSFER[team]))
-        if kind == "pick_stone":
-            return (r.level == 1 and self.stone_ready[team] and not r.items
-                    and not r.stone and self._near(r, TRANSFER[team]))
+        if kind == "discard":
+            return True
+        if kind in ("pick", "pick_stone", "return"):
+            return r.level == 1 and self._near(r, TRANSFER[team])
         if kind == "stone":
-            return (r.stone and r.level == 2 and self.pedestal is None
-                    and self._near(r, PEDESTAL))
+            return r.level == 2 and self._near(r, PEDESTAL)
         if kind == "climb":
             return self.climb_target(team) is not None
-        site, tw = SITES[a[1]], self.towers[a[1]]
+        site = SITES[a[1]]
         if site.owner == 1 - team or not self._near(r, (site.x, site.y)):
             return False
         if kind == "place":  # 规则 3.5.4：塔基/中段可以从 L1 放入 L2 建塔处
-            return (BLOCK in r.items and len(tw.blocks) < 2 and tw.top is None
-                    and (r.level == site.level or site.level == 2))
-        if r.level != site.level:
+            return r.level == site.level or site.level == 2
+        return r.level == site.level
+
+    def can(self, team, a):
+        """positioned 且目标与手持物条件也满足。"""
+        if not self.positioned(team, a):
             return False
+        r, c = self.robots[team], self.cfg
+        kind = a[0]
+        if kind == "discard":
+            return BLOCK in r.items
+        if kind == "return":
+            return a[1] in r.items and sum(self.transfer[team].values()) < c.transfer_capacity
+        if kind == "pick":
+            return (not r.stone and len(r.items) < c.carry_limit and self.transfer[team][a[1]] > 0)
+        if kind == "pick_stone":
+            return self.stone_ready[team] and not r.items and not r.stone
+        if kind == "stone":
+            return r.stone and self.pedestal is None
+        if kind == "climb":
+            return True
+        tw = self.towers[a[1]]
+        if kind == "place":
+            return BLOCK in r.items and len(tw.blocks) < 2 and tw.top is None
         if kind == "top":
             return TOP in r.items and len(tw.blocks) == 2 and tw.top is None
         if kind == "flip":
@@ -142,11 +183,12 @@ class Sim:
         raise ValueError(a)
 
     def start(self, team, a):
-        r = self.robots[team]
-        if r.action is not None or not self.can(team, a):
+        """未站到位返回 False；站到位但前提不满足则进入失败尝试（耗时、记失败事件），仍返回 True。"""
+        if not self.positioned(team, a):
             return False
-        r.action = a
-        r.left = r.total = self.duration(team, a)
+        r = self.robots[team]
+        r.action = a if self.can(team, a) else ("fail", a)
+        r.left = r.total = self.duration(team, r.action)
         return True
 
     def climb_target(self, team):
@@ -180,6 +222,9 @@ class Sim:
         r.action = None
         if a[0] == "arrive":
             return
+        if a[0] == "fail":
+            self.events.append((self.t, team, a[1], False))
+            return
         ok = self.can(team, a)
         if ok:
             self._apply(r, a)
@@ -199,6 +244,12 @@ class Sim:
                 o.stone = False
             self.stone_ready = [False, False]
             self.stone_eta = [None, None]
+        elif kind == "discard":
+            r.items.remove(BLOCK)
+            self.voided[team] += 1
+        elif kind == "return":
+            r.items.remove(a[1])
+            self.transfer[team][a[1]] += 1
         elif kind == "climb":
             r.level, x, y = self.climb_target(team)
             self._move_to(r, x, y)
@@ -270,6 +321,24 @@ class Sim:
             self.batch_idx[team] = next_idx
             self.next_delivery[team] = t + c.tr_period
 
+    def _gimbal(self, r, cmd):
+        """云台以不超过 pan_speed*dt 的步长逼近目标相对转角，限位内沿区间移动，不绕过 ±π 接缝。"""
+        rig = self.rig
+        if cmd.gimbal_self:
+            target = rig.self_view_pan
+        elif cmd.gimbal is not None:
+            body = math.atan2(r.heading[1], r.heading[0])
+            target = (cmd.gimbal - body + math.pi) % (2 * math.pi) - math.pi
+            r.gimbal_self = False
+        else:
+            return
+        target = max(-rig.pan_limit, min(rig.pan_limit, target))
+        step = rig.pan_speed * self.cfg.dt
+        r.gimbal += max(-step, min(step, target - r.gimbal))
+        if cmd.gimbal_self:
+            diff = (r.gimbal - rig.self_view_pan + math.pi) % (2 * math.pi) - math.pi
+            r.gimbal_self = abs(diff) < math.radians(5)
+
     def step(self, commands):
         """推进一个 tick。commands 为 {team: Command}，缺省视为原地不动。"""
         if self.done:
@@ -280,6 +349,7 @@ class Sim:
         for team in order:
             r = self.robots[team]
             cmd = commands.get(team) or Command()
+            self._gimbal(r, cmd)
             if r.action is not None:
                 r.left -= self.cfg.dt
                 if r.left <= 1e-9:

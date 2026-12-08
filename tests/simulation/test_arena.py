@@ -268,3 +268,81 @@ def test_human_controls(monkeypatch):
     press(pygame.K_e)
     assert sim.towers[0].blocks == [RED, RED] and me.items == []
     g.draw()
+
+
+def test_discard_voids_block_and_pauses():
+    sim = ready(items=[BLOCK])
+    t0 = sim.t
+    assert do(sim, RED, ("discard",))
+    assert sim.robots[RED].items == [] and sim.voided[RED] == 1
+    assert sim.t - t0 == pytest.approx(sim.cfg.discard_pause_time, abs=sim.cfg.dt)
+
+
+def test_top_and_stone_cannot_be_discarded():
+    sim = ready(items=[TOP])
+    assert not sim.can(RED, ("discard",))
+
+
+def test_return_puts_item_back_into_transfer():
+    sim = ready(items=[TOP])
+    r = sim.robots[RED]
+    r.x, r.y = stands(sim, RED, ("pick", TOP))[0][1:]
+    assert do(sim, RED, ("return", TOP))
+    assert sim.transfer[RED][TOP] == 1 and r.items == [] and sim.delivered[RED][TOP] == 0
+
+
+def test_return_into_full_transfer_fails_with_cost():
+    sim = ready(items=[BLOCK])
+    r = sim.robots[RED]
+    r.x, r.y = stands(sim, RED, ("pick", BLOCK))[0][1:]
+    sim.transfer[RED][BLOCK] = sim.cfg.transfer_capacity
+    t0 = sim.t
+    assert sim.start(RED, ("return", BLOCK))
+    while r.action is not None:
+        sim.step({})
+    assert sim.events[-1][2:] == (("return", BLOCK), False)
+    assert sim.t - t0 == pytest.approx(0.5 * sim.cfg.return_time, abs=sim.cfg.dt)
+    assert r.items == [BLOCK]
+
+
+def test_failed_attempt_costs_half_the_action():
+    sim = ready(items=[BLOCK], near=4)
+    sim.towers[4] = Tower([BLUE, BLUE])
+    t0 = sim.t
+    assert sim.start(RED, ("place", 4))
+    while sim.robots[RED].action is not None:
+        sim.step({})
+    assert not sim.events[-1][3]
+    assert sim.t - t0 == pytest.approx(0.5 * sim.cfg.place_middle_time, abs=sim.cfg.dt)  # 塔上已有块，按中段计时
+
+
+def test_not_positioned_does_not_start():
+    sim = ready(items=[BLOCK])
+    assert not sim.start(RED, ("place", 4))
+
+
+def test_gimbal_turns_at_limited_speed():
+    sim = ready()
+    r = sim.robots[RED]
+    body = math.atan2(r.heading[1], r.heading[0])
+    sim.step({RED: Command(gimbal=body + math.pi / 2)})
+    assert r.gimbal == pytest.approx(math.pi * sim.cfg.dt)
+
+
+def test_gimbal_respects_limits_across_rear():
+    sim = ready()
+    r = sim.robots[RED]
+    body = math.atan2(r.heading[1], r.heading[0])
+    r.gimbal = math.pi - 0.05
+    sim.step({RED: Command(gimbal=body - math.pi + 0.05)})   # 目标在背后另一侧
+    assert r.gimbal < math.pi - 0.05                          # 往回转，不越过 ±π
+
+
+def test_gimbal_self_flag():
+    sim = ready()
+    r = sim.robots[RED]
+    for _ in range(12):
+        sim.step({RED: Command(gimbal_self=True)})
+    assert r.gimbal_self
+    sim.step({RED: Command(gimbal=0.0)})
+    assert not r.gimbal_self
