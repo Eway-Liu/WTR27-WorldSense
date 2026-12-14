@@ -17,6 +17,7 @@ class SelfInfoSource:
 
     def __init__(self):
         self._prev = {}       # team -> (t, x, y, yaw)
+        self._held_stone = {}
         self._cursor = {}     # team -> 已消费的 sim.events 条数
 
     def make(self, sim, team, current, last, gaze):
@@ -43,4 +44,8 @@ class SelfInfoSource:
             finished.append(ActionRecord(action, max(0.0, t_end - span), t_end, ok))
 
         perf = {k: sim.param(team, k) for k in sim.perf[team]}
-        return SelfInfo(sim.t, team, odo, r.level, r.gimbal, gaze, current, last, finished, perf)
+        removed = (self._held_stone.get(team, False) or
+                   any(f.ok and f.action[0] == "pick_stone" for f in finished)) and not r.stone
+        self._held_stone[team] = r.stone
+        removed = removed and not any(f.ok and f.action[0] == "stone" for f in finished)
+        return SelfInfo(sim.t, team, odo, r.level, r.gimbal, gaze, current, last, finished, perf, removed)

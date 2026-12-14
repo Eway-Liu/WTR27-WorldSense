@@ -31,7 +31,7 @@ if __name__ == "__main__":
         policy = load_policy(args.player)
 
     print(f"{args.player}，每个对手 {args.games} 局，对手性能 x{args.opp_perf}")
-    print("列：对手 | 胜/平/负 | 均分:对手均分 | 五色石安放率 | 场均全塔（专属/L1公共/L2） | 场均翻转")
+    print("列：对手 | 胜/待裁判/负 | 均分:对手均分 | 五色石安放率 | 场均全塔（专属/L1公共/L2） | 场均翻转")
     for name in NAMES:
         w = d = stone = flips = pts = opp = 0
         full = {"own": 0, "l1pub": 0, "l2": 0}
@@ -43,7 +43,8 @@ if __name__ == "__main__":
             perf[1 - side] = args.opp_perf
             sim = play(pols, seed=args.seed + i, perf=perf)
             s = sim.scores()
-            w, d = w + (s[side] > s[1 - side]), d + (s[side] == s[1 - side])
+            winner = sim.winner()
+            w, d = w + (winner == side), d + (winner is None)
             pts, opp = pts + s[side], opp + s[1 - side]
             stone += sim.pedestal == side
             flips += sum(1 for e in sim.events if e[1] == side and e[2][0] == "flip" and e[3])

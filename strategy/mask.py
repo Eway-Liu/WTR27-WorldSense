@@ -50,10 +50,12 @@ def feasibility(ws, m, cfg):
 
 def mask(ws, cfg):
     """可选动作；正在运行的动作只要可行概率不低于中止阈值就保持可选（两阈值滞回，设计 5.3）。"""
-    out = np.array([feasibility(ws, m, cfg) >= THETA_SELECT for m in range(N_MACROS)])
+    prob = ws.tactics.feasible if ws.tactics is not None else np.array(
+        [feasibility(ws, m, cfg) for m in range(N_MACROS)])
+    out = prob >= THETA_SELECT
     cur = ws.me.current
     if cur is not None and cur.status == "running":
-        out[cur.macro] = feasibility(ws, cur.macro, cfg) >= THETA_ABORT
+        out[cur.macro] = prob[cur.macro] >= THETA_ABORT
     return out
 
 

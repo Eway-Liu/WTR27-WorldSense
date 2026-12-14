@@ -99,6 +99,23 @@ class Sim:
         return [points + self.cfg.carry_points * sum(delivered.values())
                 for points, delivered in zip(s, self.delivered)]
 
+    def winner(self):
+        """V3 §9.1–9.2d。仍需裁判评定时返回 None。"""
+        scores = self.scores()
+        if scores[0] != scores[1]:
+            return RED if scores[0] > scores[1] else BLUE
+        if self.pedestal is not None:
+            return self.pedestal
+
+        def key(team):
+            parts = [0, 0]
+            for site, tower in zip(SITES, self.towers):
+                parts[site.level - 1] += tower.blocks.count(team) + (tower.top == team)
+            return len(self.full_towers(team)), parts[1], parts[0]
+
+        red, blue = key(RED), key(BLUE)
+        return None if red == blue else RED if red > blue else BLUE
+
     def full_towers(self, team):
         return [i for i, tw in enumerate(self.towers) if tw.top == team]
 

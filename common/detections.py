@@ -89,3 +89,4 @@ class SelfInfo:
     last: MacroStatus | None
     finished: list
     perf: dict
+    stone_removed: bool = False   # 本机确认失效五色石已被取走

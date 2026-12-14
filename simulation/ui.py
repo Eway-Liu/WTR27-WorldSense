@@ -63,7 +63,10 @@ def options(sim, team):
     if r.action is not None:
         return {}
     out, e = {}, []
-    dist = lambda p: math.hypot(r.x - p[0], r.y - p[1])
+
+    def dist(p):
+        return math.hypot(r.x - p[0], r.y - p[1])
+
     for a, p in ((("stone",), PEDESTAL), (("pick_stone",), (-9, -9)),
                  (("pick", BLOCK), TRANSFER[team])):
         if sim.can(team, a, False):
@@ -404,8 +407,8 @@ class Game:
             shade.fill((0, 0, 0, 190))
             scr.blit(shade, (OX, OY + VY * S - 60))
             if sim.done:
-                msg = ("平局" if scores[RED] == scores[BLUE]
-                       else f"{TEAM_NAME[scores[BLUE] > scores[RED]]}获胜")
+                winner = sim.winner()
+                msg = "待裁判评定" if winner is None else f"{TEAM_NAME[winner]}获胜"
                 msg = f"{msg}  {scores[RED]} : {scores[BLUE]}"
             else:
                 msg = "已暂停"

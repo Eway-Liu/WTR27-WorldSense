@@ -4,20 +4,21 @@
 建塔处编号按东西镜像重排，塔与基座的颜色换成"本方 / 对方"。坐标按场地坐标系（mm，+X 正北、+Y 正西）。
 东西镜像是对合映射，所以真实编号 -> 网络编号与网络编号 -> 真实编号用同一个 to_real / gaze_to_real。
 
-布局以切片常量暴露（TIME、SELF、GAZE、CURRENT、LAST、SUPPLY、OPPONENT、INTENT、TOWERS、PEDESTAL、SCORE）。
+布局以切片常量暴露。ETA、SITE_INFO 和 ACTION_INFO 分别按意图、塔位和宏动作排列。
 """
 import math
 
 import numpy as np
 
 from common.config import PERF_KEYS
-from common.field import BLUE, team_side
+from common.field import SITES, team_side
 from common.rules import TOWER_STATES, tower_state_index
 from common.worldstate import INTENT_KINDS, INTENT_OTHERS, N_INTENTS, intent_index
 from .actions import MACRO_TIMEOUT, MIRROR, N_GAZES, N_MACROS, N_SITES, PLACE_BLOCK, gaze_to_real, to_real
 from .mask import mask
+from .tactics import derive
 
-OBS_VERSION = 6  # 观测的含义或顺序变了就加一，旧模型会拒绝加载
+OBS_VERSION = 7  # 观测的含义或顺序变了就加一，旧模型会拒绝加载
 
 SPEED_SCALE, TIME_SCALE = 2000.0, 5.0  # 性能参数的归一化：速度 mm/s、动作耗时 s
 POS_SCALE = 3000.0   # 位置的归一化（mm）
@@ -27,9 +28,9 @@ STATUSES = ("running", "ok", "failed", "aborted", "switched")
 
 N_KINDS = 11                         # 高层动作的类别数（三类建塔处动作不分建塔处）
 MACRO_DIM = N_KINDS + N_SITES        # 类别 one-hot + 目标建塔处 one-hot
-MACRO_STATE_DIM = MACRO_DIM + len(STATUSES) + 1   # + 状态 one-hot + 距开始的时间
+MACRO_STATE_DIM = MACRO_DIM + len(STATUSES) + N_GAZES + 3  # 状态、注视、结束标志与起止时刻
 SELF_DIM = 5 + 5 + len(PERF_KEYS) + 2
-SUPPLY_DIM = 11
+SUPPLY_DIM = 12
 OPP_DIM = 7 + 1 + 5 + 2 * len(PERF_KEYS)
 TOWER_DIM = len(TOWER_STATES) + 1    # 15 个状态概率 + 距上次看到的时间
 
@@ -42,9 +43,12 @@ def _layout(*parts):
     return (*out, i)
 
 
-(TIME, SELF, GAZE, CURRENT, LAST, SUPPLY, OPPONENT, INTENT, TOWERS, PEDESTAL, SCORE, OBS_DIM) = _layout(
+SITE_DIM = 11   # 坐标、层级、归属、分值、观测标记、熵、可靠度
+ACTION_DIM = 9
+(TIME, SELF, GAZE, CURRENT, LAST, SUPPLY, OPPONENT, INTENT, TOWERS, PEDESTAL, SCORE,
+ UNCERTAINTY, ETA, SITE_INFO, ACTION_INFO, OBS_DIM) = _layout(
     1, SELF_DIM, N_GAZES, MACRO_STATE_DIM, MACRO_STATE_DIM, SUPPLY_DIM, OPP_DIM, N_INTENTS,
-    N_SITES * TOWER_DIM, 3, 4)
+    N_SITES * TOWER_DIM, 3, 4, 18, N_INTENTS * 2, N_SITES * SITE_DIM, N_MACROS * ACTION_DIM)
 
 # 网络视角下标 -> 真实下标（红方为恒等）
 _MACRO = tuple(np.array([to_real(t, m) for m in range(N_MACROS)]) for t in (0, 1))
@@ -54,6 +58,11 @@ _TOWER_STATE = tuple(np.array([tower_state_index(tuple(c ^ t for c in b), None i
 _PEDESTAL = (np.array([0, 1, 2]), np.array([0, 2, 1]))
 _INTENT = tuple(np.array([intent_index(k, i) for k in INTENT_KINDS for i in _SITE[t]]
                          + [intent_index(o) for o in INTENT_OTHERS]) for t in (0, 1))
+
+
+def real_intent(team, probabilities):
+    """网络视角的交互预测变回真实塔位编号，镜像的逆仍是镜像。"""
+    return probabilities[_INTENT[team]]
 
 
 def encode_mask(ws, cfg):
@@ -88,7 +97,9 @@ def _macro(team, st, t):
         f[PLACE_BLOCK + kind] = 1.0
         f[N_KINDS + i] = 1.0
     f[MACRO_DIM + STATUSES.index(st.status)] = 1.0
-    f[-1] = min(max(t - st.started, 0.0) / MACRO_TIMEOUT, 3.0)
+    f[MACRO_DIM + len(STATUSES) + gaze_to_real(team, st.gaze)] = 1.
+    f[-3:] = [st.ended is not None, (t - st.started) / MACRO_TIMEOUT,
+              0. if st.ended is None else (t - st.ended) / MACRO_TIMEOUT]
     return f
 
 
@@ -112,7 +123,7 @@ def encode(ws, cfg):
                  min(max(sp.next_delivery - t, 0.0), 30.0) / 30.0, sp.unlocked,
                  sp.stone_eta is not None,
                  0.0 if sp.stone_eta is None else max(sp.stone_eta - t, 0.0) / cfg.stone_fetch_time,
-                 sp.stone_ready]
+                 sp.stone_ready, math.isfinite(sp.next_delivery)]
 
     known = opp.x is not None
     f[OPPONENT] = [opp.visible, opp.last_seen is not None, _age(t, opp.last_seen),
@@ -134,4 +145,26 @@ def encode(ws, cfg):
     f[PEDESTAL] = ws.pedestal[_PEDESTAL[team]]
     own, other = ws.score
     f[SCORE] = [own / SCORE_SCALE, other / SCORE_SCALE, (own - other) / SCORE_SCALE, ws.score_std / SCORE_SCALE]
+    tactics = ws.tactics if ws.tactics is not None else derive(ws, cfg)
+    # 协方差也要随 y 和 yaw 一同镜像。
+    scale = np.array([1 / POS_SCALE, side / POS_SCALE, side])
+    cov = me.pose_cov * np.outer(scale, scale)
+    ocov = np.zeros((2, 2)) if opp.pos_cov is None else opp.pos_cov * np.outer(scale[:2], scale[:2])
+    f[UNCERTAINTY] = [*cov.ravel(), *ocov.ravel(), known, opp.pos_cov is not None,
+                      opp.level is not None, t / cfg.match_time, tactics.progress]
+    eta = opp.eta[_INTENT[team]]
+    f[ETA] = np.stack([np.where(np.isfinite(eta), eta / MACRO_TIMEOUT, 0.), np.isfinite(eta)], axis=-1).ravel()
+    sites = f[SITE_INFO].reshape(N_SITES, SITE_DIM)
+    for i, j in enumerate(_SITE[team]):
+        site = SITES[j]
+        lv = site.level - 1
+        sites[i] = (site.x / POS_SCALE, side * site.y / POS_SCALE, lv,
+                    site.owner == team, site.owner is None, cfg.base_points[lv] / 80.,
+                    cfg.middle_points[lv] / 80., cfg.top_points[lv] / 80.,
+                    ws.towers[j].last_seen is not None, tactics.entropy[j], tactics.reliability[j])
+    gap = tactics.eta_advantage
+    fields = np.stack([tactics.arrival / MACRO_TIMEOUT, np.where(np.isfinite(gap), gap / MACRO_TIMEOUT, 0.),
+                       np.isfinite(gap), tactics.duration / MACRO_TIMEOUT, tactics.finish_in / MACRO_TIMEOUT,
+                       tactics.in_time, tactics.feasible, tactics.expected_gain / SCORE_SCALE, tactics.unlock], axis=-1)
+    f[ACTION_INFO] = fields[_MACRO[team]].ravel()
     return f

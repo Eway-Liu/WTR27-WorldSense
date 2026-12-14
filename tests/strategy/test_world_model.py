@@ -144,11 +144,16 @@ def _full(site):
     return tower_obs(site, base="red", middle="red", top="red")
 
 
+def observe_full(wm, t, *sites):
+    for dt in (-0.2, -0.1, 0.):
+        wm.update(frame(t=t + dt, towers=[_full(i) for i in sites]))
+
+
 def test_unlock_and_stone_eta():
     wm = make()
-    wm.update(frame(t=20.0, towers=[_full(OWN_SITE)]))
+    observe_full(wm, 20., OWN_SITE)
     assert wm.state().supply.unlocked == 0
-    wm.update(frame(t=21.0, towers=[_full(PUBLIC_SITE)]))
+    observe_full(wm, 21., PUBLIC_SITE)
     s = wm.state().supply
     assert s.unlocked == pytest.approx(1, abs=1e-3) and s.stone_eta == 21.0 + CFG.stone_fetch_time
     assert s.stone_ready == 0
@@ -163,7 +168,7 @@ def test_unlock_delays_next_delivery():
     wm = make()
     wm.update_self(info(t=7.0))
     before = wm.state().supply.next_delivery
-    wm.update(frame(t=8.0, towers=[_full(OWN_SITE), _full(PUBLIC_SITE)]))
+    observe_full(wm, 8., OWN_SITE, PUBLIC_SITE)
     assert wm.state().supply.next_delivery == before + CFG.stone_fetch_time
 
 
@@ -211,7 +216,7 @@ def test_pedestal_and_score():
 
 def test_stone_observed_before_replica_eta_is_ready():
     wm = make()
-    wm.update(frame(t=20.0, towers=[_full(OWN_SITE), _full(PUBLIC_SITE)]))
+    observe_full(wm, 20., OWN_SITE, PUBLIC_SITE)
     blocks = np.zeros(CFG.transfer_capacity + 1)
     blocks[0] = 1.0
     wm.update(frame(t=22.0, transfers=[TransferObs(RED, blocks, blocks.copy(), 1.0)]))
@@ -219,7 +224,7 @@ def test_stone_observed_before_replica_eta_is_ready():
     assert s.stone_ready == 1 and s.stone_eta is None
     # 早于预计时刻的"没有五色石"观测被忽略
     wm2 = make()
-    wm2.update(frame(t=20.0, towers=[_full(OWN_SITE), _full(PUBLIC_SITE)]))
+    observe_full(wm2, 20., OWN_SITE, PUBLIC_SITE)
     wm2.update(frame(t=22.0, transfers=[TransferObs(RED, blocks, blocks.copy(), 0.0)]))
     wm2.update_self(info(t=20.0 + CFG.stone_fetch_time + 0.1))
     assert wm2.state().supply.stone_ready == 1

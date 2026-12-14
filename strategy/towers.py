@@ -1,10 +1,11 @@
 """塔位信念（设计 7.2）：每个塔位在 15 个合法状态上的概率。
 
-- 预测：状态只会长高（加一层）或塔顶翻转，转移概率由调用方按"谁能在这段时间内到达并完成动作"给出。
+- 预测：物理状态只会长高或塔顶翻转；多帧强冲突可纠正过去的视觉误判。
 - 更新：按检测器给的各层类别概率与可见比例做贝叶斯更新，可见比例 v 作为似然的幂（v = 0 不提供信息）。
 只依赖 common 与 numpy。
 """
 import math
+from functools import lru_cache
 
 import numpy as np
 
@@ -14,7 +15,10 @@ from common.rules import N_TOWER_STATES, TOWER_STATES
 KINDS = ("place_block", "place_top", "flip")   # 与 common.worldstate.INTENT_KINDS 一致
 DETECT_FLOOR = 1e-6   # 检测概率的下限：单次误检不会把真实状态的概率压成 0
 GROWTH_PRIOR = 0.05   # 观测前先验中"预测没覆盖到的长高 / 翻转"的比例，观测与预测矛盾时据此跟上观测
-CONFIRM = 0.99        # 某状态的概率达到此值即确认：此后只保留它与它能长成的状态（塔不会变矮）
+CONFIRM = 0.99
+CONFIRM_FRAMES = 3
+RECOVERY_PRIOR = 1e-7
+CONFLICT_FRAMES = 4
 
 
 def _layer_classes():
@@ -91,19 +95,16 @@ def _layer_lik(q, cls, v):
     return q[cls] ** v
 
 
-def likelihood(obs):
-    """一条 TowerObs 对 15 个状态的似然。塔顶"侧面朝上"按无塔顶（不计分）处理。"""
-    v = [float(x) for x in obs.visible]
-    top = np.asarray(obs.top, dtype=float)
-    top3 = np.array([top[0] + (top[3] if len(top) > 3 else 0.0), top[1], top[2]])
-    return (_layer_lik(obs.base, BASE_CLS, v[0]) * _layer_lik(obs.middle, MIDDLE_CLS, v[1])
-            * _layer_lik(top3, TOP_CLS, v[2]))
-
-
-def consistent(obs):
-    """各层最可能的类别是否构成合法的塔（中段有块时塔基必须有块），不合法的检测整帧丢弃。"""
-    base, middle = int(np.argmax(obs.base)), int(np.argmax(obs.middle))
-    return not (middle and not base)
+@lru_cache(maxsize=128)
+def _evidence(visible, base, middle, top):
+    """离散代理前端会大量重复完全相同的观测，缓存似然与一致性判断。"""
+    if visible[0] > 0 and visible[1] > 0 and np.argmax(middle) and not np.argmax(base):
+        return None
+    top3 = (top[0] + (top[3] if len(top) > 3 else 0.), top[1], top[2])
+    lik = (_layer_lik(base, BASE_CLS, visible[0]) * _layer_lik(middle, MIDDLE_CLS, visible[1])
+           * _layer_lik(top3, TOP_CLS, visible[2]))
+    best = int(lik.argmax())
+    return lik, best, min(visible) >= 0.75 and lik[best] >= CONFIRM * lik.sum()
 
 
 class TowerBeliefs:
@@ -112,16 +113,39 @@ class TowerBeliefs:
     def __init__(self):
         self.probs = np.zeros((len(SITES), N_TOWER_STATES))
         self.probs[:, 0] = 1.0   # 开局全空
+        n = len(SITES)
+        self.locked = [None] * n
+        self._candidate = [None] * n
+        self._streak = [0] * n
+        self._action_support = np.ones_like(self.probs, dtype=bool)
+        self.before = self.probs.copy()
+        self.confirmed_top = [None] * n
 
-    def act(self, site, team, kind):
+    def act(self, site, team, kind, same_frame=False):
         """team 在 site 确定完成了一次 kind 动作：按"动作可行"条件化后转移。"""
         feasible, move = TRANSITIONS[team][kind]
-        row = self.probs[site] * feasible
+        # 同帧图像可能已包含动作结果，从观测前的分布只转移一次。
+        origin = self.before[site] if same_frame else self.probs[site]
+        row = origin * feasible
         if row.sum() <= 1e-12:              # 信念认为不可行：先混入长高先验再条件化
-            row = self._prior(site) * feasible
+            row = (origin @ GROWTH) * feasible
         if row.sum() <= 1e-12:              # 仍不可行（信念已确认的状态与动作矛盾）：只信动作
             row = feasible.copy()
-        self._post(site, (row / row.sum()) @ move)
+        result = (row / row.sum()) @ move
+        if same_frame:
+            combined = result * self.probs[site]
+            if combined.sum() > 1e-4:
+                result = combined / combined.sum()
+        # 日志只保证动作造成的事实。未知的下层颜色仍可纠正，塔顶仍可翻转。
+        possible = (self._action_support[site] * feasible) @ move > 0
+        if not possible.any():
+            possible = feasible @ move > 0
+        self._action_support[site] = UP[possible].any(axis=0)
+        self.locked[site] = self._candidate[site] = None
+        self._streak[site] = 0
+        self._post(site, result)
+        if kind in ("place_top", "flip"):
+            self.confirmed_top[site] = team
 
     def predict(self, team, hazards):
         """hazards[kind] 为长度 10 的数组：本段时间内 team 在各塔位完成该动作的概率。"""
@@ -139,27 +163,50 @@ class TowerBeliefs:
         return (1 - GROWTH_PRIOR) * prior + GROWTH_PRIOR * prior @ GROWTH
 
     def _post(self, site, post):
+        post = post * self._action_support[site]
         total = post.sum()
-        post = post / total
-        best = int(np.argmax(post))
-        if post[best] >= CONFIRM:
-            post = np.where(UP[best], post, 0.0)
-            post /= post.sum()
-        self.probs[site] = post
+        if total > 0:
+            self.probs[site] = post / total
 
     def condition(self, site, mask, weight):
         """软证据：mask 内的状态概率乘 weight（如本机放块失败说明塔位多半不可放）。"""
         self._post(site, self._prior(site) * np.where(mask, weight, 1.0))
 
     def observe(self, site, obs):
-        """贝叶斯更新；返回是否有可见的层。先验混入少量"任意长高 / 翻转"，状态仍只增不减。"""
-        if max(obs.visible) <= 0 or not consistent(obs):
+        """区分可撤回的视觉判断和动作日志约束。"""
+        if max(obs.visible) <= 0:
             return False
-        lik = likelihood(obs)
-        post = self._prior(site) * lik
-        if post.sum() <= 0:    # 只在数值下溢时发生；正常情况下检测概率下限保证先验支持的状态不会被清零
-            post = lik
-        self._post(site, post)
+        evidence = _evidence(tuple(obs.visible), tuple(obs.base), tuple(obs.middle), tuple(obs.top))
+        if evidence is None:
+            return False
+        prior = self.probs[site]
+        self.before[site] = prior
+        lik, best, strong = evidence
+        candidate = best if strong else None
+        if candidate != self._candidate[site]:
+            self._candidate[site], self._streak[site] = candidate, 0
+        self._streak[site] += int(strong)
+        locked = self.locked[site]
+        reference = locked if locked is not None else int(prior.argmax())
+        if strong and not UP[reference, best]:
+            # 单次冲突不推翻已有判断。未锁定时两帧即可恢复，锁定后要求更强证据。
+            needed = CONFLICT_FRAMES if locked is not None else 2
+            if self._streak[site] < needed or not self._action_support[site, best]:
+                return True
+            self.locked[site] = None
+            self._post(site, lik)
+        else:
+            proposal = self._prior(site)
+            if locked is not None:
+                proposal *= UP[locked]
+            # 小概率保留与当前图像假设不一致的状态，不突破本机日志约束。
+            post = proposal * lik
+            if post.sum() > 0:
+                post += RECOVERY_PRIOR * post.sum() / N_TOWER_STATES
+            self._post(site, post)
+        if strong and self._streak[site] >= CONFIRM_FRAMES and self.probs[site, best] >= CONFIRM:
+            self.locked[site] = best
+            self.confirmed_top[site] = TOWER_STATES[best][1]
         return True
 
     def p_layers_at_least(self, site, n):
@@ -184,8 +231,10 @@ def p_unlock(p_full, team):
     p_full[i] 为塔位 i 塔顶属于 team 的概率；对方专属建塔处不可能有 team 的全塔。
     P = P(公共全塔 ≥ 2) + P(公共全塔 = 1) · P(专属全塔 ≥ 1)。
     """
-    a = [float(p_full[i]) for i in _PUBLIC]
-    none = math.prod(1 - x for x in a)
-    one = sum(x * math.prod(1 - y for j, y in enumerate(a) if j != i) for i, x in enumerate(a))
+    none, one = 1., 0.
+    for i in _PUBLIC:
+        x = float(p_full[i])
+        one = one * (1 - x) + none * x
+        none *= 1 - x
     own_any = 1 - math.prod(1 - float(p_full[i]) for i in _OWN[team])
     return max(0.0, 1 - none - one) + one * own_any

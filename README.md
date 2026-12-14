@@ -71,7 +71,7 @@ Robocon 2027 BR 的感知与决策模块。核心思路是把"看"和"想"分开
 - `RETURN_BLOCK` / `RETURN_TOP`：把地块或天空块放回本方传递区，之后可以重新拿取。
 - 天空块不能就地丢弃（规则 6.2.2：故意使塔顶无效会被取消资格），五色石不能丢弃或还料。
 
-**云台**：单相机装在云台上（±π），策略的第二个输出头选择注视目标，共 17 个：自动、10 座建塔处、中央基座、本方 / 对方传递区、对手、本机载物位、扫视。执行器在两次决策之间持续对准所选目标。
+**云台**：单相机装在云台上（±π），策略先选宏动作，独立的 `ActiveSensing` 模块再结合动作、局面和塔位特征选择注视目标，共 17 个：自动、10 座建塔处、中央基座、本方 / 对方传递区、对手、本机载物位、扫视。执行器在两次决策之间持续对准所选目标。
 
 ## WorldState
 
@@ -82,11 +82,14 @@ Robocon 2027 BR 的感知与决策模块。核心思路是把"看"和"想"分开
 - 本方补给：传递区库存、保护法则解锁概率、五色石状态；
 - 对手：是否可见、上次看到的时间、位置与协方差（丢失过久为未知）、速度、平台、手持物分布、性能估计及置信度、意图分布与各目标的预计到达时间；
 - 每座塔 15 个合法状态（塔块序列 × 塔顶）的概率与上次看到的时间；
-- 中央基座状态；比分期望与分差的标准差。
+- 中央基座状态、比分期望与分差的标准差。
+- `WorldState.tactics` 包含各动作的本方 ETA、同目标 ETA 差、操作时长、预计完成耗时、能否在终场前完成、可行概率、即时预期分差增量和解锁概率，以及各塔位熵、观测可靠度和当前动作的估计进度。它在生成决策快照时计算，未计入动态绕障、精确转向等因素。时间预算用于学习，不直接剔除动作。
+
+按 V3 第 3.6.7、3.6.9 条，取石后可以补放，两队可同时持石，只有先安放的一颗有效。仿真即时移除失效石头，通过 `SelfInfo.stone_removed` 通知本机。实车要等实际移除反馈，不能仅凭看到对方放石就假设本机载物位已空。
 
 `WorldModel`（`strategy/world_model.py`）怎样形成这些判断（设计文档第 7 节）：
 
-- **塔位信念**（`strategy/towers.py`）：状态只会长高或翻转。看不到的塔位按"对手能否在这段时间内到达并完成动作"预测：对手看得见时，只有它已站到旁边的塔位会变；看不见时，按意图分布与预计到达时间摊开。本机的动作按动作日志直接转移，失败的尝试作为"不可行"的弱证据。观测按各层类别概率与可见比例做贝叶斯更新；某状态概率达到 0.99 即确认，之后不会因误检变矮。
+- **塔位信念**（`strategy/towers.py`）：状态只会长高或翻转。看不到的塔位按"对手能否在这段时间内到达并完成动作"预测：对手看得见时，只有它已站到旁边的塔位会变；看不见时，按意图分布与预计到达时间摊开。本机的动作按动作日志直接转移，失败的尝试作为"不可行"的弱证据。观测按各层类别概率与可见比例做贝叶斯更新；连续三帧高可见度、高置信观测一致才锁定。保留微小的恢复概率。未锁定时两帧、锁定后四帧强冲突可触发重估。本机成功日志约束可恢复的范围，允许合法的后续加层和翻转。
 - **本方补给**：复现 TR 送料表 − 本机取料，看到传递区时校正；观测到的实际送达比例偏低时（如 TR 被卡住）降低送料表的权重。保护法则解锁按塔位信念计算概率，只增不减。
 - **对手跟踪**（`strategy/tracker.py`）：常速卡尔曼滤波；运动物体按平台与半场规则关联（对方 BR 只能在 L1 对方半场或 L2，TR 在地面），离预测太远的不关联；看不到时速度衰减、位置不确定性增长，标准差超过 3 m 视为位置未知。移动速度取连续目击的最大速度。
 - **事件推断**：塔上出现对方颜色的塔层 → 对手放了块，手持地块减一；出现对方塔顶 → 放塔顶（消耗天空块）或翻转；对方传递区减少 → 取料，在 TR 不送料的时段增加 → 还料；对手在目标旁停留的时长给出动作耗时样本。目击的对方传递区数量给出对方送达数的下界，计入对方比分。
@@ -99,12 +102,13 @@ Robocon 2027 BR 的感知与决策模块。核心思路是把"看"和"想"分开
 | 0 | 仓库重组为 `common` / `sense` / `strategy` / `simulation`，行为不变 | ✅ 完成 |
 | 1 | 数据结构；云台；丢弃 / 还料动作；注视目标输出头；三种决策触发；决策层只读 `WorldState`，删除旧 `Perception`；无噪声代理前端；简化版后端（直接采用最新观测）；`OBS_VERSION = 5` | ✅ 完成（独立车头航向推迟到阶段 2） |
 | 2 | `WorldModel` 完整版：塔位信念（随对手可达性增长的不确定性）、本方补给、对手跟踪、事件推断、规则意图基线；独立车头航向、switched 状态等阶段 1 遗留；`OBS_VERSION = 6` | ✅ 完成（胜率为短训练对比，见下） |
+| 决策 v7 | 塔位纠错、战术特征、条件注视、交互预测、联赛抽样、V3 破平和 CUDA 训练 | 已接通，比赛表现待长训练验证 |
 | 3 | 代理前端噪声（手设参数，含定位与里程计噪声）、相机几何查找表；决策在噪声下的鲁棒性；重新训练；吞吐量下降不超过 2 倍 | 待开始 |
-| 4 | 学习型意图模型（GRU / Transformer）；对局录制 | 待开始 |
+| 4 | 学习型意图模型、对局录制 | 已有共享 GRU 的未来交互预测，录制待做 |
 
 目前的重点是**仿真与决策**，即 `FrameDetections` 和 `Localizer` 位姿估计之后的部分。视觉部分（检测器、图像前端、定位滤波）由负责视觉的同学按 [视觉部分接口文档](docs/sense-interface.md) 独立推进，两条线通过 `common/detections.py` 解耦。与视觉部分的对接（渲染桥接、`--frontend image`、换上定位滤波、用图像前端校准代理噪声）随视觉进度安排，不排入上表，详见设计文档第 12 节。
 
-阶段 2 的现状：
+阶段 2 的历史结果（观测 v6）：
 
 - 225 个测试全部通过（新增 `tests/strategy/test_beliefs.py`：塔位状态只增不减、未观测塔位的不确定性随对手可达性增长、对手放块后由事件推断更新手持物、取料 / 还料推断、跟踪丢失、意图基线等）。
 - 仿真加入独立于移动方向的车头航向（`Config.turn_speed`）：建塔处、传递区、基座上的动作要求车头朝向目标（误差 ≤ `Config.face_tolerance`），执行器到位后先原地转向；人工操作按键后也会先自动转向。
@@ -131,8 +135,8 @@ pip install -r environment.txt
 
 ```bash
 python play.py                                  # 人（红）对规则基线 l2（蓝）
-python play.py --blue runs/worldstate/best.pt   # 人（红）对神经网络（蓝）
-python play.py --red flipper --blue runs/worldstate/best.pt --speed 4    # 观战，4 倍速
+python play.py --blue runs/strategy-v7/best.pt   # 人（红）对神经网络（蓝）
+python play.py --red flipper --blue runs/strategy-v7/best.pt --speed 4    # 观战，4 倍速
 ```
 
 `--red` / `--blue` 可以是 `human`、规则基线名（`home`、`l2`、`flipper`、`planner`、`random`）或模型文件路径。`--red-perf` / `--blue-perf` 调整一方 BR 的性能系数（如 `--blue-perf 1.3` 让蓝方移动和动作都快 30%）。
@@ -158,39 +162,39 @@ python play.py --red flipper --blue runs/worldstate/best.pt --speed 4    # 观�
 主窗口的场地上同时画出这一方的相机视场扇形和 WorldModel 估计的对手位置。关掉面板窗口不影响对战，关掉主窗口退出；人工和规则基线一方没有感知面板（规则基线直接读真值决策，不用 WorldModel）。视觉部分接入后，前端带上相机图像（`last_image`）就会直接显示真实画面。
 
 ```bash
-python play.py --red planner --blue runs/worldstate/best.pt   # 观看完整的"相机 → 检测 → WorldModel → 决策"流程
+python play.py --red planner --blue runs/strategy-v7/best.pt   # 观看完整的"相机 → 检测 → WorldModel → 决策"流程
 ```
 
 ## 训练与评估
 
 ```bash
-python train.py --hours 12 --run runs/worldstate   # PPO 自博弈
-python train.py --hours 6 --run runs/worldstate --resume
+python train.py --device cuda --bf16 --iterations 2 --workers 4 --games 4 --run runs/cuda-check
+python train.py --hours 12 --run runs/strategy-v7   # PPO 自博弈
+python train.py --hours 6 --run runs/strategy-v7 --resume
 tensorboard --logdir runs                         # 胜率、分差、吞吐量曲线
-python evaluate.py runs/worldstate/best.pt         # 胜率、比分、建塔位置分布
-python evaluate.py runs/worldstate/best.pt --opp-perf 1.3
-python -m simulation.tools.jam_stats --red planner --blue runs/worldstate/best.pt   # 两车互相卡位的总时长与 ≥5 s 的段
+python evaluate.py runs/strategy-v7/best.pt         # 胜率、比分、建塔位置分布
+python evaluate.py runs/strategy-v7/best.pt --opp-perf 1.3
+python -m simulation.tools.jam_stats --red planner --blue runs/strategy-v7/best.pt   # 两车互相卡位的总时长与 ≥5 s 的段
 pytest
 ```
 
-训练时的对手是当前自己、历史快照和规则基线，其中 `planner` 会按"得分 / 耗时"挑动作并在终局抢封顶和翻转；每局对手 BR 的移动速度和各动作耗时各自在 ±30% 内独立随机。更新所用设备依次选 CUDA、MPS、CPU。
+训练和续训使用相同的目录。v7 观测有 919 维，默认网络有 775,773 个参数，旧版本检查点不能续训。建议为新训练指定空目录。达到 `--hours` 或 `--iterations` 任一上限后结束当前轮并保存 `latest.pt`，首次评估后才会有 `best.pt`。
 
-评估时对每个基线按对手性能 x1.0 / x1.3 / x1.6 / x2.0 各打一组。对基线的平均胜率很快到 100%，所以 `best.pt` 按"让分阶梯"选：对 `flipper` 和 `planner`、对手所有参数快 30% / 60% / 100% 时的平均胜率（TensorBoard 里的 `eval/ladder`）。`eval/win_vs_best` 是新模型对当前 `best.pt` 的胜率。
+- **设备**。默认按 CUDA、MPS、CPU 选择，也可用 `--device` 指定。CUDA 使用融合 Adam，可在支持 BF16 的设备上另加 `--bf16`。GRU、概率与损失保持 FP32。仿真、感知和采样推理在 CPU 进程内运行，主进程用所选设备做整局 PPO 更新。执行器每 tick 只刷新即时判断需要的字段，完整战术快照按需生成。
+- **网络**。按本方在西半场统一镜像，保留位置协方差、未知标志、ETA、动作时间和注视历史。十座塔共用编码器，各有独立编号嵌入，并显式输入坐标、层级、归属和分值。注意力汇聚后经 GRU，输出逐塔评分、通用动作与价值。38 个宏动作使用可行性掩码，17 个注视目标以所选动作为条件。PPO 用两个条件对数概率之和重算联合比率。
+- **预测**。WorldModel 仍以规则意图预测塔况。策略用 GRU 预测未来 5 秒内对手首次成功交互的类型、塔位和距完成时间，同时预测本方胜率，供动作和云台使用。交互涵盖建塔、翻转、取还料及取放五色石。无交互为独立类别，终场不足 5 秒且没有后续事件时忽略该标签。监督来自赛后的仿真日志，推理不读取未来。面板同时展示规则估计与最近决策时的网络预测。
+- **回报**。以 V3 胜负为终局奖励（胜 +2、负 −2、待裁判 0），另加按秒折扣的势函数差。分差用 tanh 压缩，随剩余时间缩短提高小分差的敏感度，最后 30 秒势函数逐渐归零。胜率头按实际赛果监督。按总分、安放五色石、同色塔顶数、L2 部件数、L1 部件数依次比较，仍相同记为待裁判，训练和选模计半胜。
+- **对手池**。50% 自博弈、20% 历史、30% 规则基线。池为空时历史名额由基线补足。每 5 轮存一次快照，最多 20 个。保留近期与难对付的旧版本，按对战胜率加权抽取并保留探索概率。对手各项性能在 ±30% 内独立随机。续训恢复对手池、优化器和随机数状态。
+- **评估**。对手性能系数取 1.0、1.3、1.6 和 2.0。训练内评估固定种子、红蓝配对，每个进程的局数向上取偶数。对 `flipper` 和 `planner` 的同速成绩与三个加速档平均成绩各占一半，依次以同速成绩、让分分差破平。`eval/win_vs_best` 单独跟踪，未参与选模。TensorBoard 的 `train/event_accuracy` 为训练批内准确率，泛化能力需在独立对局检验。
 
-网络是 `Linear → GRU → 高层动作头 / 注视目标头 / 价值头`，GRU 的隐状态在一局内延续。决策层只读 `WorldState`，观测编码见 `strategy/obs.py`（`OBS_VERSION = 6`，340 维）：剩余时间；本机位置、朝向、平台、手持物概率、性能、云台相对车头转角的 sin/cos、当前注视目标，当前与上一个高层动作（类别 + 目标建塔处、running / ok / failed / aborted / switched 状态、距开始的时间）；本方补给；对手（是否可见、距上次看到的时间、位置、速度、平台、手持物、性能及置信度、意图分布）；每座塔 15 个状态的概率（颜色换成"本方 / 对方"）与距上次看到的时间；基座；比分估计。全部按"本方在西半场"镜像，红蓝共用一个网络。
-
-- 动作：高层动作 38 个（含丢弃地块、还地块、还天空块），由 `strategy/mask.py` 按 `WorldState` 计算可行概率，不低于 0.1 才可选；注视目标 17 个（AUTO、10 座建塔处、基座、本方 / 对方传递区、对手、自身载物位、扫描），不加掩码。PPO 的比率与熵都取两个头之和。
-- 决策时机：当前高层动作结束、前提失效（可行概率低于 0.05，先中断再决策，状态记为 aborted）或距上次决策满 1.0 s（`Config.decision_period`）时重新决策；原子动作执行中不打断。规则基线读仿真真值，只在动作结束或真值前提失效时决策。
-- 奖励使用仿真计分，折扣按比赛时间计算（每秒 0.999）。
-
-模型文件记录网络结构和观测版本。`OBS_VERSION < 6` 的旧检查点加载时报错，需要重新训练。上面的命令使用新的训练目录。`--frontend`（选择检测前端）在与视觉部分对接时提供，目前感知固定为无噪声代理前端。
+目前感知固定为无噪声代理前端。`--frontend` 计划在图像前端对接时提供。
 
 训练吞吐量（同一台机器：18 核 Apple Silicon，16 个采样进程，每轮 512 局，PPO 更新在 MPS 上；`python train.py --hours 0.05`）：
 
 | 版本 | 决策 / s | tick / s | 说明 |
 | --- | --- | --- | --- |
 | 阶段 0（`000c3b1`） | 8317 | 215260 | 只在高层动作结束时决策，网络读仿真真值 |
-| 阶段 1（本版本） | 4854 | 67796 | 每 tick 双方都跑代理前端与 WorldModel，决策周期 1.0 s |
+| 阶段 1 | 4854 | 67796 | 每 tick 双方都跑代理前端与 WorldModel，决策周期 1.0 s |
 
 两者都从 TensorBoard 事件的墙钟时间算：相邻两轮训练之间的间隔（含采样与 PPO 更新，不含评估）取中位数，决策数为学习方的决策次数，tick 数为每轮 512 局 × 1800 tick。阶段 1 的训练日志另外按采样阶段的墙钟时间打印 `决策/s`、`tick/s`（TensorBoard `perf/*`），约为 6500 决策 / s、92000 tick / s。阶段 1 的 tick 吞吐量约为阶段 0 的 1/3；决策数下降较少，因为有 1.0 s 周期决策，每局学习方的决策次数更多：按整次运行的学习方决策总数 ÷（轮数 × 512 局）计，阶段 0 约 67 次（1131753 ÷ 33 轮），阶段 1 约 129 次（723816 ÷ 11 轮）；自博弈局中双方都计入。
 
@@ -246,7 +250,7 @@ python play.py --red l2 --blue l2 --speed 2                                  # �
 | --- | --- |
 | `common/` | 三方共享的静态知识：`config.py` 机器人与比赛参数、`field.py` 场地几何与建塔处、`field_layout.py` 塔位编号与坐标、`rules.py` 计分、保护法则与塔的 15 个状态、`detections.py` 单帧检测与本机信息（视觉 → 决策的接口）、`worldstate.py` WorldState 数据结构（`tests/test_boundaries.py` 检查包依赖边界） |
 | `sense/` | 视觉（只依赖 `common`）：`rig.py` 云台相机参数、`localizer.py` 本机定位（定位观测 + 里程计 → 位姿估计） |
-| `strategy/` | 决策（只依赖 `common` 与 torch）：`world_model.py` WorldModel（检测帧 + 位姿估计 + 本机信息 → WorldState）、`towers.py` 塔位信念、`tracker.py` 对手跟踪与性能估计、`intent.py` 规则意图基线、`actions.py` 高层动作 / 注视目标编号与红蓝镜像、`mask.py` 可行概率与掩码、`obs.py` WorldState 观测编码（红蓝镜像共用一个网络）、`model.py` 双输出头策略 / 价值网络 |
+| `strategy/` | 决策（只依赖 `common` 与 torch）：`world_model.py` WorldModel（检测帧 + 位姿估计 + 本机信息 → WorldState）、`towers.py` 塔位信念、`tracker.py` 对手跟踪与性能估计、`intent.py` 规则意图基线、`actions.py` 高层动作 / 注视目标编号与红蓝镜像、`mask.py` 可行概率与掩码、`obs.py` WorldState 观测编码（红蓝镜像共用一个网络）、`tactics.py` 战术特征、`active_sensing.py` 条件注视策略、`model.py` 逐塔评分与时序预测网络 |
 | `simulation/arena/` | 2D 比赛仿真：`sim.py` 比赛仿真（原子动作、计分、保护法则、TR 送料）、`match.py` 对局（每队一个 Seat：代理前端 + 本机定位 + WorldModel + Pilot，动作结束 / 前提失效 / 每秒周期三种决策触发）、`pilot.py` 高层动作执行器（寻路、避让、云台）、`baselines.py` 规则基线策略 |
 | `simulation/ui.py`、`play.py` | pygame 对战界面 |
 | `simulation/scene/`、`simulation/tools/` | 相机视场仿真（3D 场景与交互、扫描工具），见 `simulation/README.md` |

@@ -33,18 +33,35 @@ class Seat:
         start = (*START[team], yaw)
         self.localizer = Localizer(start)
         self.world = WorldModel(team, cfg, start, opponent_start=START[1 - team])
-        self.ws = self.world.state()
+        self._snapshot = None
+        self.control = self.world.control_view()
         self.last_decision = -math.inf
+        self.forecast = None
         self.last_frames = []    # 本 tick 前端给出的检测帧（界面显示用）
         self.uses_truth = False  # 真值策略：只在动作结束或真值前提失效时重新决策
 
+    @property
+    def ws(self):
+        """决策和界面按需获取快照，历史状态不会随仿真改变。"""
+        if self._snapshot is None:
+            self._snapshot = self.world.state()
+        return self._snapshot
+
+    @ws.setter
+    def ws(self, snapshot):
+        self._snapshot = self.control = snapshot
+
     def sense(self, sim):
-        """本 tick 的检测帧先于 SelfInfo 处理，返回最新 WorldState。"""
+        self.advance(sim)
+        return self.ws
+
+    def advance(self, sim):
+        """本 tick 的检测帧先于 SelfInfo 处理。"""
         self.last_frames = self.frontend.observe(sim, self.team)
         for frame in self.last_frames:
             self.localizer.observe(frame.localization)
             self.world.update(frame)
-        return self._update_self(sim)
+        self._update_self(sim)
 
     def _update_self(self, sim):
         st = self.pilot.status
@@ -52,8 +69,8 @@ class Seat:
         self.localizer.odometry(info.odometry)
         self.world.update_pose(self.localizer.estimate(info.t))
         self.world.update_self(info)
-        self.ws = self.world.state()
-        return self.ws
+        self._snapshot = None
+        self.control = self.world.control_view()
 
     def needs_decision(self, sim, ws):
         """需要重新决策的原因："ended" / "premise" / "period"，不需要则 None。
@@ -98,7 +115,7 @@ class Match:
                       for t in (RED, BLUE)]
         for seat in self.seats:
             seat.uses_truth = bool(truth[seat.team])
-            seat.sense(self.sim)
+            seat.advance(self.sim)
         self._tick, self._todo = None, set()
 
     def pending(self):
@@ -108,11 +125,11 @@ class Match:
             return []
         if self._tick != sim.tick:
             self._tick = sim.tick
-            self._todo = {t for t, seat in enumerate(self.seats) if seat.needs_decision(sim, seat.ws)}
+            self._todo = {t for t, seat in enumerate(self.seats) if seat.needs_decision(sim, seat.control)}
         return sorted(self._todo)
 
     def world_state(self, team):
-        """最近一次感知（或中断后刷新）的 WorldState，与 Pilot 使用的是同一个对象。"""
+        """最近一次感知（或中断后刷新）的 WorldState，按需生成，不共享跨 tick 的可变对象。"""
         return self.seats[team].ws
 
     def assign(self, team, decision):
@@ -123,9 +140,9 @@ class Match:
         """推进到有队伍需要决策或比赛结束。每 tick：各队 pilot.command -> sim.step -> 各队感知。"""
         sim = self.sim
         while not sim.done and not self.pending():
-            sim.step({s.team: s.pilot.command(sim, s.ws) for s in self.seats})
+            sim.step({s.team: s.pilot.command(sim, s.control) for s in self.seats})
             for seat in self.seats:
-                seat.sense(sim)
+                seat.advance(sim)
 
 
 class Agent:
@@ -148,7 +165,7 @@ class Agent:
             self.seat.uses_truth = getattr(self.policy, "uses_truth", False)
         if self.tick != sim.tick:
             self.tick = sim.tick
-            self.seat.sense(sim)
+            self.seat.advance(sim)
         return self.seat
 
     def decide(self, sim):
@@ -158,16 +175,17 @@ class Agent:
         互相看不到对方刚选的动作。
         """
         seat = self._sync(sim)
-        if seat.needs_decision(sim, seat.ws):
+        if seat.needs_decision(sim, seat.control):
             self.next = (Decision(self.policy(sim, self.team), GAZE_AUTO) if seat.uses_truth
                          else self.policy(seat.ws))
+            seat.forecast = getattr(self.policy, "forecast", {}).get(self.team)
 
     def command(self, sim):
         seat = self._sync(sim)
         if self.next is not None:
             seat.assign(sim, self.next)
             self.next = None
-        return seat.pilot.command(sim, seat.ws)
+        return seat.pilot.command(sim, seat.control)
 
 
 def play(policies, cfg=None, seed=None, perf=(1.0, 1.0), rig=None):

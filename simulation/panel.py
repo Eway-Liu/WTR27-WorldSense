@@ -9,10 +9,9 @@ import numpy as np
 import pygame
 from pygame._sdl2 import video
 
-from common.field import BLUE, RED, SITES
+from common.field import SITES
 from common.rules import TOWER_STATES
-from common.worldstate import INTENT_KINDS, INTENT_OTHERS
-from strategy.actions import gaze_name, macro_name
+from common.worldstate import FORECAST_SECONDS, INTENT_KINDS, INTENT_OTHERS
 
 from .scene.arena_scene import ArenaScene, scene_z
 
@@ -111,7 +110,12 @@ class PerceptionPanel:
                     else f"{ws.t - o.last_seen:.0f}s 前看到")
             out.append((f"对手：({o.x / 1000:.1f}, {o.y / 1000:.1f}) m ±{std / 1000:.2f}  {seen}", INK))
         top3 = np.argsort(-o.intent)[:3]
-        out.append(("对手意图 " + "  ".join(f"{intent_name(i)} {o.intent[i]:.2f}" for i in top3), INK))
+        out.append(("规则估计 " + "  ".join(f"{intent_name(i)} {o.intent[i]:.2f}" for i in top3), INK))
+        if seat.forecast is not None:
+            probs, delay, win = seat.forecast
+            idx, prob = _argmax(probs)
+            target = "无交互" if idx == len(probs) - 1 else f"{intent_name(idx)} 约{delay:.1f}s"
+            out.append((f"决策时预测 {FORECAST_SECONDS:g}s 内 {target} {prob:.0%}  胜率 {win:.0%}", INK))
         out.append((f"期望比分 {ws.score[0]:.0f} : {ws.score[1]:.0f}  ±{ws.score_std:.0f}", INK))
         out.append((f"本方传递区（估计）地块 {ws.supply.blocks:.1f}  天空块 {ws.supply.tops:.1f}", INK))
         out.append(("决策来源：WorldModel → 神经网络", DIM))

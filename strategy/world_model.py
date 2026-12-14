@@ -28,6 +28,7 @@ from common.detections import FrameDetections, Localization, SelfInfo
 from .intent import ETA_UNKNOWN, IntentModel
 from .towers import KINDS, TRANSITIONS, TowerBeliefs, p_unlock, points_table
 from .tracker import OpponentTracker
+from .tactics import derive
 
 VISIBLE_WINDOW = 0.25      # s，对手最近一次观测在此之内视为可见
 T_EPS = 1e-6               # s，比较动作记录与观测时刻的容差（两者由不同的浮点累加得到）
@@ -82,6 +83,8 @@ class WorldModel:
         self._seen_actions = set()
         # 塔位信念、基座
         self._towers = TowerBeliefs()
+        for i, b in enumerate(self._ws.towers):
+            b.probs = self._towers.probs[i]
         self._tower_t = [-math.inf] * len(SITES)
         self._tower_seen = [None] * len(SITES)
         self._points = points_table(cfg)
@@ -144,6 +147,9 @@ class WorldModel:
             if rec.ok:
                 self._advance(rec.t_end)   # 腾出的空间让被容量挡住的批次在此刻送达
                 self._check_unlock(rec.t_end)
+        if info.stone_removed and info.t >= self._holding_t:
+            self._stone = 0
+            self._holding_t = info.t
         self._advance(info.t)
 
     def _apply_action(self, rec):
@@ -188,14 +194,15 @@ class WorldModel:
     def _apply_site_action(self, rec):
         """本机建塔处动作：成功则状态确定地转移，失败则作为"该动作不可行"的软证据。
 
-        t_end 不晚于该塔位最近一次观测时，观测已反映了结果，不再重复。
+        同帧动作从观测前的信念转移一次，防止误检覆盖本机成功日志。
         """
         i = rec.action[1]
-        if rec.t_end <= self._tower_t[i] + T_EPS:
+        if rec.t_end < self._tower_t[i] - T_EPS:
             return
         kind = {"place": "place_block", "top": "place_top", "flip": "flip"}[rec.action[0]]
         if rec.ok:
-            self._towers.act(i, self.team, kind)
+            self._towers.act(i, self.team, kind, same_frame=abs(rec.t_end - self._tower_t[i]) <= T_EPS)
+            self._confirmed[i] = self._site_summary(i)
         else:
             feasible, _ = TRANSITIONS[self.team][kind]
             self._towers.condition(i, feasible > 0, FAIL_EVIDENCE)
@@ -206,7 +213,7 @@ class WorldModel:
         self._advance(det.t)
         for obs in det.towers:
             i = obs.site_id
-            if det.t < self._tower_t[i]:
+            if det.t <= self._tower_t[i]:
                 continue
             if self._towers.observe(i, obs):
                 self._tower_t[i] = det.t
@@ -363,8 +370,9 @@ class WorldModel:
     def _advance(self, t):
         dt = t - self._t
         if dt > 0:
-            self._predict_towers(dt)
-            self._predict_opp_holding(dt)
+            rates = self._rates()
+            self._predict_towers(dt, rates)
+            self._predict_opp_holding(dt, rates)
             self._t = t
         self._replay_tr(t)    # 同一时刻也重试：取料腾出空间后，被容量挡住的批次在此刻送达
         if dt > 0:
@@ -403,20 +411,20 @@ class WorldModel:
         """对手在各意图上的完成速率（次 / s）：看得见时只有已到位的目标有速率，看不见时按到达时间摊开。"""
         eta, dur, intent = self._eta, self._dur, self._intent
         if self._visible(self._t):
-            return np.where(np.nan_to_num(eta, nan=np.inf) <= 1e-6, intent / dur, 0.0)
+            return np.where(eta <= 1e-6, intent / dur, 0.0)
         return intent / (np.where(np.isnan(eta), ETA_UNKNOWN, eta) + dur)
 
-    def _predict_towers(self, dt):
+    def _predict_towers(self, dt, rates):
         n = len(SITES)
-        rates = self._rates()[:len(KINDS) * n]
+        rates = rates[:len(KINDS) * n]
         if not rates.any():
             return
         hazards = {k: 1.0 - np.exp(-rates[j * n:(j + 1) * n] * dt) for j, k in enumerate(KINDS)}
         self._towers.predict(self.opp, hazards)
 
-    def _predict_opp_holding(self, dt):
+    def _predict_opp_holding(self, dt, rates):
         """没看到的取料：按取料意图的速率推测手持物增加。"""
-        p = 1.0 - math.exp(-self._rates()[intent_index("pick")] * dt)
+        p = 1.0 - math.exp(-rates[intent_index("pick")] * dt)
         if p <= 0:
             return
         h = self._opp_holding
@@ -483,7 +491,12 @@ class WorldModel:
     # ---------- 保护法则 ----------
 
     def _check_unlock(self, t):
-        probs_full = (self._towers.p_top(self.team), self._towers.p_top(self.opp))
+        # 保护法则一旦触发就永久生效。未经多帧确认的单次误检不能改变送料表。
+        confirmed = self._towers.confirmed_top
+        if confirmed.count(None) > len(SITES) - 2:
+            return
+        probs_full = tuple([p if confirmed[i] == team else 0. for i, p in enumerate(self._towers.p_top(team))]
+                           for team in (self.team, self.opp))
         p = p_unlock(probs_full[0], self.team)
         if p > self._unlock_p:
             first = self._unlock_p < UNLOCK_LATCH <= p
@@ -531,14 +544,22 @@ class WorldModel:
             perf=dict(perf.value), perf_conf=perf.conf(),
             intent=self._intent.copy(), eta=self._eta.copy())
 
-    def state(self) -> WorldState:
+    def control_view(self):
+        """每 tick 仅供执行器借用的实时视图。只刷新前提判断、避让和云台使用的字段。"""
+        ws, tr, t = self._ws, self._tracker, self._t
+        ws.t = t
+        o = ws.opponent
+        o.x, o.y, o.level = (tr.s[0], tr.s[1], tr.level) if tr.known else (None, None, None)
+        o.visible, o.last_seen = self._visible(t), tr.last_seen
+        h = ws.me.holding
+        h.blocks[:] = 0
+        h.blocks[self._n_blocks] = 1
+        h.top, h.stone = self._top, self._stone
+        self._supply(ws.supply)
+        return ws
+
+    def _supply(self, sp):
         ws, c, t = self._ws, self.cfg, self._t
-        me = dataclasses.replace(ws.me, pose_cov=ws.me.pose_cov.copy(),
-                                 holding=Holding.known(max(0, min(2, self._n_blocks)), bool(self._top),
-                                                       bool(self._stone)),
-                                 current=_copy_status(ws.me.current), last=_copy_status(ws.me.last),
-                                 perf=dict(ws.me.perf))
-        sp = dataclasses.replace(ws.supply)
         sp.blocks, sp.tops = self._stock[BLOCK], self._stock[TOP]
         sp.stock_age = None if self._transfer_obs_t is None else t - self._transfer_obs_t
         sp.tr_blocks_left = float(c.blocks_per_team - self._delivered[BLOCK])
@@ -557,8 +578,20 @@ class WorldModel:
         if ws.pedestal[0] < 0.5 or self._stone_taken:
             ready = 0.0
         sp.stone_eta, sp.stone_ready = eta, ready
+        return sp
+
+    def state(self) -> WorldState:
+        ws, c, t = self._ws, self.cfg, self._t
+        me = dataclasses.replace(ws.me, pose_cov=ws.me.pose_cov.copy(),
+                                 holding=Holding.known(max(0, min(2, self._n_blocks)), bool(self._top),
+                                                       bool(self._stone)),
+                                 current=_copy_status(ws.me.current), last=_copy_status(ws.me.last),
+                                 perf=dict(ws.me.perf))
+        sp = self._supply(dataclasses.replace(ws.supply))
         towers = tuple(TowerBelief(self._towers.probs[i].copy(), self._tower_seen[i]) for i in range(len(SITES)))
         score, std = self._score(t)
-        return dataclasses.replace(ws, t=t, t_remaining=max(0.0, c.match_time - t), me=me, supply=sp,
-                                   opponent=self._opponent_state(t), towers=towers,
-                                   pedestal=ws.pedestal.copy(), score=score, score_std=std)
+        snapshot = dataclasses.replace(ws, t=t, t_remaining=max(0.0, c.match_time - t), me=me, supply=sp,
+                                       opponent=self._opponent_state(t), towers=towers,
+                                       pedestal=ws.pedestal.copy(), score=score, score_std=std)
+        snapshot.tactics = derive(snapshot, c)
+        return snapshot

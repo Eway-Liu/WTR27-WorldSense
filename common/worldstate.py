@@ -11,6 +11,7 @@ from .rules import N_TOWER_STATES, TOWER_STATES
 # 其后依次为 {取料、还料、取五色石、放五色石、其他}。下标一律经 intent_index 计算。
 INTENT_KINDS = ("place_block", "place_top", "flip")
 INTENT_OTHERS = ("pick", "return", "pick_stone", "place_stone", "other")
+FORECAST_SECONDS = 5.0
 N_INTENTS = len(INTENT_KINDS) * len(SITES) + len(INTENT_OTHERS)
 
 
@@ -109,6 +110,22 @@ class TowerBelief:
 
 
 @dataclass
+class Tactics:
+    """按真实宏动作编号排列，时间单位为秒。对手 ETA 未知时差值为 NaN。"""
+    arrival: np.ndarray
+    eta_advantage: np.ndarray    # 对手到达时间减本方到达时间
+    duration: np.ndarray
+    finish_in: np.ndarray
+    in_time: np.ndarray
+    feasible: np.ndarray
+    expected_gain: np.ndarray    # 考虑塔况和持物条件的即时分差增量
+    unlock: np.ndarray           # 动作后满足保护法则的估计概率
+    entropy: np.ndarray          # 各塔位归一化信息熵
+    reliability: np.ndarray      # 各塔位置信度，随观测过期衰减
+    progress: float              # 当前宏动作基于耗时的进度估计
+
+
+@dataclass
 class WorldState:
     t: float
     t_remaining: float
@@ -120,6 +137,7 @@ class WorldState:
     pedestal: np.ndarray     # 无 / 红 / 蓝
     score: np.ndarray        # [本方, 对方] 期望分
     score_std: float
+    tactics: Tactics | None = None
 
     @classmethod
     def initial(cls, team, cfg, x, y, yaw):

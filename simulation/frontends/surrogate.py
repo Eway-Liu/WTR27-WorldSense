@@ -1,5 +1,6 @@
 """无噪声代理前端：从仿真真值生成 FrameDetections（阶段 3 再加噪声）。"""
 import math
+from functools import lru_cache
 
 import numpy as np
 
@@ -36,9 +37,11 @@ def _occluded_by_l2(ox, oy, eye, x, y, z):
     return lowest < L2_HEIGHT - 1e-9
 
 
+@lru_cache(maxsize=64)
 def _one_hot(n, i):
     v = np.zeros(n)
     v[i] = 1.0
+    v.flags.writeable = False
     return v
 
 
