@@ -39,10 +39,22 @@ class Seat:
         self.forecast = None
         self.last_frames = []    # 本 tick 前端给出的检测帧（界面显示用）
         self.uses_truth = False  # 真值策略：只在动作结束或真值前提失效时重新决策
+        self.light = False       # 只跟踪对手位置，不维护完整 WorldState（见 drive_by_truth）
+
+    def drive_by_truth(self, truth, light):
+        """truth：由真值策略驱动。light：真值策略用不到 WorldState，只保留 Pilot 避让所需的对手跟踪，速度更快。
+
+        完整感知还会在对手跟丢后，按新出现的塔块推断其位置。light 没有这条线索，避让路线偶尔不同，
+        约 1% 的对局会因此走向不同。
+        """
+        self.uses_truth = bool(truth)
+        self.light = self.uses_truth and light
 
     @property
     def ws(self):
         """决策和界面按需获取快照，历史状态不会随仿真改变。"""
+        if self.light:
+            raise RuntimeError("light 模式的规则基线不维护 WorldState，需要查看时请用 light=False")
         if self._snapshot is None:
             self._snapshot = self.world.state()
         return self._snapshot
@@ -57,7 +69,12 @@ class Seat:
 
     def advance(self, sim):
         """本 tick 的检测帧先于 SelfInfo 处理。"""
-        self.last_frames = self.frontend.observe(sim, self.team)
+        self.last_frames = self.frontend.observe(sim, self.team, movers_only=self.light)
+        if self.light:
+            for frame in self.last_frames:
+                self.world.track(frame)
+            self.control = self.world.control_view()
+            return
         for frame in self.last_frames:
             self.localizer.observe(frame.localization)
             self.world.update(frame)
@@ -92,7 +109,8 @@ class Seat:
             failed = premise_failed(ws, p.macro, self.cfg)
         if failed:
             p.abort(sim)
-            self._update_self(sim)
+            if not self.light:
+                self._update_self(sim)
             return "premise"
         if not self.uses_truth and sim.t - self.last_decision >= self.cfg.decision_period - 1e-9:
             return "period"
@@ -107,14 +125,15 @@ class Match:
     """对局循环：pending() 列出需要决策的队伍，assign() 下达 Decision，run() 推进到下一次需要决策。
 
     truth[team] 为 True 表示该队由真值策略（规则基线）驱动，调用方自行调用 policy(sim, team)。
+    light 为 True 时这些队伍只跟踪对手，不能读取其 WorldState（见 Seat.drive_by_truth）。
     """
 
-    def __init__(self, cfg=None, seed=None, perf=(1.0, 1.0), rig=None, truth=(False, False)):
+    def __init__(self, cfg=None, seed=None, perf=(1.0, 1.0), rig=None, truth=(False, False), light=False):
         self.sim = Sim(cfg or Config(), seed, perf, rig)
         self.seats = [Seat(t, self.sim.cfg, self.sim.rig, None if seed is None else seed * 2 + t)
                       for t in (RED, BLUE)]
         for seat in self.seats:
-            seat.uses_truth = bool(truth[seat.team])
+            seat.drive_by_truth(truth[seat.team], light)
             seat.advance(self.sim)
         self._tick, self._todo = None, set()
 
@@ -148,8 +167,8 @@ class Match:
 class Agent:
     """策略 + Seat：每个 tick 给出一台 BR 的 Command，内部完成感知。"""
 
-    def __init__(self, team, policy, seed=None, rig=None):
-        self.team, self.policy, self.seed, self.rig = team, policy, seed, rig
+    def __init__(self, team, policy, seed=None, rig=None, light=False):
+        self.team, self.policy, self.seed, self.rig, self.light = team, policy, seed, rig, light
         self.seat, self.sim, self.tick = None, None, None
         self.next = None
 
@@ -162,7 +181,7 @@ class Agent:
         if sim is not self.sim:
             self.sim, self.tick = sim, None
             self.seat = Seat(self.team, sim.cfg, self.rig or sim.rig, self.seed)
-            self.seat.uses_truth = getattr(self.policy, "uses_truth", False)
+            self.seat.drive_by_truth(getattr(self.policy, "uses_truth", False), self.light)
         if self.tick != sim.tick:
             self.tick = sim.tick
             self.seat.advance(sim)
@@ -188,13 +207,14 @@ class Agent:
         return seat.pilot.command(sim, seat.control)
 
 
-def play(policies, cfg=None, seed=None, perf=(1.0, 1.0), rig=None):
+def play(policies, cfg=None, seed=None, perf=(1.0, 1.0), rig=None, light=False):
     """policies: [红方策略, 蓝方策略]，协议见模块说明。
 
     perf 为两队的性能系数，各为一个数或 {参数名: 系数}（见 config.perf_factors）。返回终局 Sim。
+    light 为 True 时规则基线只跟踪对手，批量对战更快（见 Seat.drive_by_truth）。
     """
     sim = Sim(cfg or Config(), seed, perf, rig)
-    agents = [Agent(t, policies[t], None if seed is None else seed * 2 + t) for t in (RED, BLUE)]
+    agents = [Agent(t, policies[t], None if seed is None else seed * 2 + t, light=light) for t in (RED, BLUE)]
     while not sim.done:
         for a in agents:
             a.decide(sim)

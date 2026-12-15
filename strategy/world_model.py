@@ -238,6 +238,15 @@ class WorldModel:
         if det.towers or det.pedestal is not None:
             self._check_unlock(det.t)
 
+    def track(self, det: FrameDetections) -> None:
+        """只更新对手跟踪，供读真值的规则基线避让用。塔位、补给、意图与本机信息都不维护。"""
+        tr = self._tracker
+        tr.predict(det.t)
+        self._t = det.t
+        m = tr.associate(det.movers, det.t)
+        if m is not None:
+            tr.update(m, det.t)
+
     def _observe_own_transfer(self, obs, t):
         blocks, tops = _expected_count(obs.blocks), _expected_count(obs.tops)
         nominal, weighted = self._added

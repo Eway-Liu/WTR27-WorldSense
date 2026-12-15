@@ -220,3 +220,24 @@ def test_seat_keeps_last_frames():
             seat.sense(m.sim)
     for seat in m.seats:
         assert seat.last_frames and all(f.t == m.sim.t for f in seat.last_frames)
+
+
+def _outcome(sim):
+    return sim.events, sim.scores(), [(r.x, r.y, r.level, r.heading, r.gimbal) for r in sim.robots]
+
+
+@pytest.mark.parametrize("red, blue", [("planner", "flipper"), ("05-opportunistic-builder", "l2"),
+                                       ("15-opportunistic-lookahead", "home")])
+def test_light_seats_play_the_same_game(red, blue):
+    """规则基线只跟踪对手时，决策与避让不变（少数对局会因少了塔况推断的位置线索而不同，这里不含）。"""
+    full, light = (play([make(red, 1), make(blue, 2)], seed=7, light=x) for x in (False, True))
+    assert _outcome(light) == _outcome(full)
+
+
+def test_light_applies_only_to_truth_seats():
+    m = Match(seed=0, truth=(False, True), light=True)
+    assert [s.light for s in m.seats] == [False, True]
+    assert m.world_state(RED).t == 0
+    with pytest.raises(RuntimeError, match="light"):   # 没有维护的 WorldState 不能被误读
+        m.world_state(BLUE)
+    assert not any(s.light for s in Match(seed=0, truth=(True, True)).seats)

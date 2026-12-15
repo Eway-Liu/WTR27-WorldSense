@@ -62,7 +62,8 @@ class SurrogateFrontend:
         eye = _height(r.level) + self.rig.mount_height
         return not _occluded_by_l2(r.x, r.y, eye, x, y, z)
 
-    def observe(self, sim, team):
+    def observe(self, sim, team, movers_only=False):
+        """movers_only 时只检测对手（供只需避让的规则基线使用）。"""
         r = sim.robots[team]
         loc = Localization(sim.t, r.x, r.y, math.atan2(r.heading[1], r.heading[0]), np.zeros((3, 3)))
         frame = FrameDetections(sim.t, "gimbal", loc, [], None, [], [], None)
@@ -72,6 +73,17 @@ class SurrogateFrontend:
             frame.self_holding = Holding.known(r.items.count(BLOCK), TOP in r.items, r.stone)
             return [frame]
 
+        if not movers_only:
+            self._observe_field(sim, team, frame)
+        o = sim.robots[1 - team]
+        if not (o.action and o.action[0] == "arrive") and \
+                self._visible(sim, team, o.x, o.y, _height(o.level) + self.rig.mount_height):
+            frame.movers.append(MoverObs(o.x, o.y, np.zeros((2, 2)), o.level,
+                                         2 * sim.cfg.robot_radius, 1.0, None))
+        return [frame]
+
+    def _observe_field(self, sim, team, frame):
+        """塔位、中央基座与双方传递区。"""
         for site, tower in zip(SITES, sim.towers):
             if self._visible(sim, team, site.x, site.y, _height(site.level) + SITE_SIGHT_HEIGHT):
                 layers = [_one_hot(3, tower.blocks[i] + 1 if len(tower.blocks) > i else 0) for i in (0, 1)]
@@ -86,9 +98,3 @@ class SurrogateFrontend:
                 frame.transfers.append(TransferObs(owner, _one_hot(cap, stock[BLOCK]),
                                                    _one_hot(cap, stock[TOP]),
                                                    1.0 if sim.stone_ready[owner] else 0.0))
-        o = sim.robots[1 - team]
-        if not (o.action and o.action[0] == "arrive") and \
-                self._visible(sim, team, o.x, o.y, _height(o.level) + self.rig.mount_height):
-            frame.movers.append(MoverObs(o.x, o.y, np.zeros((2, 2)), o.level,
-                                         2 * sim.cfg.robot_radius, 1.0, None))
-        return [frame]

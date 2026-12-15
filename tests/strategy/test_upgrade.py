@@ -12,6 +12,7 @@ from common.detections import ActionRecord
 from common.field import BLUE, RED, SITES, START
 from common.rules import TOWER_STATES, tower_state_index
 from common.worldstate import Holding, WorldState, intent_index
+from simulation.arena.baselines import COMBINATIONS
 from simulation.arena.sim import Sim, Tower
 from simulation.frontends.self_info import SelfInfoSource
 from simulation.learning import (future_targets, potential, rival_weight, sample_rivals, update_pool,
@@ -217,3 +218,29 @@ def test_tiebreak_order(monkeypatch):
     assert sim.winner() == BLUE
     monkeypatch.setattr(sim, "scores", lambda: [405, 400])
     assert sim.winner() == RED
+
+
+def test_eval_rotation_and_selection_keys():
+    """选模对局每次都打，其余对手每 FULL_EVAL_EVERY 次打一次，且仍轮换覆盖全部两阶段组合。"""
+    seen = set()
+    for i in range(7 * train.FULL_EVAL_EVERY):
+        keys, rotating = train.eval_keys(i)
+        assert len(keys) == len(set(keys)) and set(train.SELECT_KEYS) <= set(keys)
+        assert bool(rotating) == (i % train.FULL_EVAL_EVERY == 0)
+        if rotating:
+            assert set(train.LEGACY_KEYS) <= set(keys) and any(n in train.HOLDOUT for n in rotating)
+        else:
+            assert set(keys) == set(train.SELECT_KEYS)
+        seen.update(rotating)
+    assert seen == set(COMBINATIONS)
+    table = dict.fromkeys(train.SELECT_KEYS, 0.5)
+    assert train.selection(table, table)[0] == (0.5, 0.5, 0.5)   # 选模只用每次都打的对局
+
+
+@pytest.mark.parametrize("games", [1, 2, 10, 25, 50])
+def test_eval_chunks_keep_the_same_games(games):
+    chunks = train.eval_chunks(games, 100)
+    assert sum(n for n, _ in chunks) == games + games % 2
+    assert all(n % 2 == 0 and n <= train.EVAL_CHUNK for n, _ in chunks)
+    split = [(seed + i // 2, i % 2) for n, seed in chunks for i in range(n)]
+    assert split == [(100 + i // 2, i % 2) for i in range(games + games % 2)]

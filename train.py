@@ -30,6 +30,7 @@ from simulation.learning import (Episode, future_targets, potential, rival_weigh
                                  update_rates)
 from simulation.arena.baselines import HOLDOUT, LEGACY, TRAINING, rotating_opponents, make
 from simulation.metrics import game_metrics, summarize
+from simulation.process import use_full_speed
 from simulation.arena.match import Match, play
 from strategy.actions import GAZE_AUTO, Decision, gaze_to_real, to_real
 from strategy.model import Net, NetPolicy, build
@@ -48,6 +49,9 @@ STRONG = ("05-opportunistic-builder", "15-opportunistic-lookahead")  # 选模用
 STRONG_PERF = (0.8, 1.0, 1.2)
 LEGACY_KEYS = tuple((name, p) for p in EVAL_PERF for name in LEGACY)
 STRONG_KEYS = tuple((name, p) for p in STRONG_PERF for name in STRONG)
+SELECT_KEYS = tuple(k for k in LEGACY_KEYS if k[0] in HARD) + STRONG_KEYS  # 参与选模的对局，每次评估都打
+FULL_EVAL_EVERY = 5             # 每多少次评估加打一次其余对手（只作诊断，不影响选模）
+EVAL_CHUNK = 10                 # 评估任务的局数（偶数，保证配对换边）：拆细后各进程同时收工
 SELECTION = "legacy+two-stage-1"  # 选模标准的版本，改标准时一并修改，旧成绩不可比
 
 
@@ -101,8 +105,8 @@ def collect(args):
         perf = [1.0, 1.0]
         perf[1 - side] = random_perf(rng, OPP_PERF)
         truth = tuple(not isinstance(c, int) for c in ctrl)  # 规则基线读真值，只在动作结束或真值前提失效时决策
-        games.append({"m": Match(seed=rng.randrange(1 << 30), perf=perf, truth=truth), "ctrl": ctrl, "rival": rival,
-                      "traj": {t: [] for t in (0, 1) if ctrl[t] == 0}, "phi": [0., 0.],
+        games.append({"m": Match(seed=rng.randrange(1 << 30), perf=perf, truth=truth, light=True),
+                      "ctrl": ctrl, "rival": rival, "traj": {t: [] for t in (0, 1) if ctrl[t] == 0}, "phi": [0., 0.],
                       "h": [torch.zeros(1, 1, hidden) for _ in (0, 1)]})  # 每队的 GRU 隐状态
 
     def diff(sim, t):
@@ -187,7 +191,7 @@ def evaluate(args, *, detailed=False):
         pair = seed + i // 2
         torch.manual_seed(pair)
         pols[side], pols[1 - side] = policy, other or make(name, pair)
-        sim = play(pols, seed=pair, perf=eval_perf(pair, side, opp_perf))
+        sim = play(pols, seed=pair, perf=eval_perf(pair, side, opp_perf), light=True)
         games.append(game_metrics(sim, side))
     if detailed:
         return name, opp_perf, games
@@ -195,17 +199,37 @@ def evaluate(args, *, detailed=False):
             sum(g["final_diff"] for g in games) / n)
 
 
+def eval_keys(index):
+    """第 index 次评估（从 0 起）要打的 (对手, 性能)，以及本次轮换的两阶段对手（不是完整评估时为空）。"""
+    if index % FULL_EVAL_EVERY:
+        return list(SELECT_KEYS), []
+    rotating = rotating_opponents(index // FULL_EVAL_EVERY)
+    # 轮换对手可能与选模对手重复，去重以免同一批种子计两次
+    return list(dict.fromkeys(LEGACY_KEYS + STRONG_KEYS + tuple((n, 1.0) for n in rotating))), rotating
+
+
+def eval_chunks(games, seed):
+    """把每种对手的局数（向上取偶数）拆成小任务 [(局数, 种子)]。对局与不拆时完全相同。"""
+    games += games % 2
+    return [(min(EVAL_CHUNK, games - i), seed + i // 2) for i in range(0, games, EVAL_CHUNK)]
+
+
+def cell(value, spec=".3f"):
+    """表格单元格，本次评估没有的项留空。"""
+    return "" if value is None else format(value, spec)
+
+
 def selection(win, dif):
     """选模成绩。win / dif 为 {(对手, 性能): 胜率 / 分差}，返回 (排名元组, 原版让分阶梯, 两阶段强基线胜率)。"""
     def avg(table, keys):
         return float(np.mean([table[k] for k in keys]))
 
-    hard = [(name, p) for name, p in LEGACY_KEYS if name in HARD]
+    hard = [k for k in SELECT_KEYS if k[0] in HARD]
     ladder = avg(win, [k for k in hard if k[1] != 1.0])
     strong = avg(win, STRONG_KEYS)
     legacy = (avg(win, [k for k in hard if k[1] == 1.0]) + ladder) / 2
     standard = avg(win, [(name, 1.0) for name in HARD + STRONG])
-    return ((legacy + strong) / 2, standard, avg(dif, hard + list(STRONG_KEYS))), ladder, strong
+    return ((legacy + strong) / 2, standard, avg(dif, SELECT_KEYS)), ladder, strong
 
 
 def gae(rew, val, t):
@@ -312,6 +336,8 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
+    if not use_full_speed():
+        print("警告：未能退出 Windows 省电模式，采样可能只用到能效核")
     device = pick_device(args.device)
     if args.bf16 and (device != "cuda" or not torch.cuda.is_bf16_supported()):
         ap.error("--bf16 需要支持 BF16 的 CUDA 设备")
@@ -369,7 +395,7 @@ def main():
 
     cfg = Config()
     t0 = time.time()
-    with mp.get_context("spawn").Pool(args.workers) as pool:
+    with mp.get_context("spawn").Pool(args.workers, use_full_speed) as pool:
         while it < stop_iter and time.time() - t0 < args.hours * 3600:
             state = cpu_state(net)
             jobs = [(state, sample_rivals(snapshots, rng), net.hidden, args.games,
@@ -396,25 +422,23 @@ def main():
             update_pool(snapshots, episodes, (it, cpu_state(net)) if it % 5 == 0 else None, MAX_SNAPSHOTS)
             if it % args.eval_every == 0:
                 state = cpu_state(net)
-                rotating = rotating_opponents(it // args.eval_every - 1)
-                # 轮换对手可能与选模对手重复，去重以免同一批种子计两次
-                keys = list(dict.fromkeys(LEGACY_KEYS + STRONG_KEYS + tuple((n, 1.0) for n in rotating)))
-                per = max(1, args.workers // len(keys))
-                n = 2 * -(-args.eval_games // (2 * per))
-                eval_seed = 100000000 + args.seed
-                jobs = [(state, net.hidden, name, p, n, eval_seed + j * n)
-                        for name, p in keys for j in range(per)]
+                keys, rotating = eval_keys(it // args.eval_every - 1)
+                opponents = list(keys)
                 if best_state is not None:  # 与当前 best.pt 对战
-                    jobs.append((state, net.hidden, ("best", best_state), 1.0, n * per, eval_seed))
+                    opponents.append((("best", best_state), 1.0))
+                jobs = [(state, net.hidden, opp, p, n, seed) for opp, p in opponents
+                        for n, seed in eval_chunks(args.eval_games, 100000000 + args.seed)]
                 batches = {}
-                for name, perf, games in pool.map(partial(evaluate, detailed=True), jobs):
+                for name, perf, games in pool.map(partial(evaluate, detailed=True), jobs, chunksize=1):
                     batches.setdefault((name, perf), []).extend(games)
                 stats = {k: summarize(games) for k, games in batches.items()}
                 win = {k: row["win_rate"] + row["draw_rate"] / 2 for k, row in stats.items()}
                 dif = {k: row["final_diff"] for k, row in stats.items()}
-                mean_win = float(np.mean([win[k] for k in LEGACY_KEYS]))
                 rank, ladder, strong = selection(win, dif)
-                holdout = float(np.mean([win[name, 1.0] for name in rotating if name in HOLDOUT]))
+                mean_win = holdout = None  # 只在完整评估时有
+                if rotating:
+                    mean_win = float(np.mean([win[k] for k in LEGACY_KEYS]))
+                    holdout = float(np.mean([win[name, 1.0] for name in rotating if name in HOLDOUT]))
                 vs_best = win.get(("best", 1.0))
                 with open(stages_path, "w" if it == args.eval_every and not args.resume else "a", newline="") as f:
                     writer = csv.writer(f)
@@ -431,25 +455,24 @@ def main():
                 tb.add_scalar("eval/score", rank[0], steps)
                 tb.add_scalar("eval/ladder", ladder, steps)
                 tb.add_scalar("eval/strong", strong, steps)
-                tb.add_scalar("eval/holdout", holdout, steps)
-                tb.add_scalar("eval/mean_win", mean_win, steps)
-                if vs_best is not None:
-                    tb.add_scalar("eval/win_vs_best", vs_best, steps)
-                with open(log_path, "a", newline="") as f:
-                    csv.writer(f).writerow([it, steps, f"{hours:.3f}", f"{rank[0]:.3f}", f"{ladder:.3f}",
-                                            f"{strong:.3f}", f"{holdout:.3f}", f"{mean_win:.3f}",
-                                            f"{vs_best:.3f}" if vs_best is not None else ""]
-                                           + [f"{win[k]:.3f}" for k in LEGACY_KEYS + STRONG_KEYS]
-                                           + [f"{dif[k]:.0f}" for k in LEGACY_KEYS + STRONG_KEYS])
+                for k, value in (("holdout", holdout), ("mean_win", mean_win), ("win_vs_best", vs_best)):
+                    if value is not None:
+                        tb.add_scalar(f"eval/{k}", value, steps)
+                with open(log_path, "a", newline="") as f:  # 本次没打的对手留空
+                    csv.writer(f).writerow([it, steps, f"{hours:.3f}", *map(cell, (rank[0], ladder, strong, holdout,
+                                                                                   mean_win, vs_best))]
+                                           + [cell(win.get(k)) for k in LEGACY_KEYS + STRONG_KEYS]
+                                           + [cell(dif.get(k), ".0f") for k in LEGACY_KEYS + STRONG_KEYS])
                 for p in EVAL_PERF:
                     print(f"  eval 对手x{p}  " + "  ".join(f"{n_} {win[n_, p]:.0%} ({dif[n_, p]:+.0f})"
-                                                           for n_ in LEGACY), flush=True)
+                                                           for n_ in LEGACY if (n_, p) in win), flush=True)
                 for name in STRONG:
                     print(f"  eval {name}  " + "  ".join(
                         f"x{p} {win[name, p]:.0%} ({dif[name, p]:+.0f})" for p in STRONG_PERF))
-                print("  eval 两阶段同速  " + "  ".join(f"{name} {win[name, 1.0]:.0%}" for name in rotating))
+                if rotating:
+                    print("  eval 两阶段同速  " + "  ".join(f"{name} {win[name, 1.0]:.0%}" for name in rotating))
                 print(f"  eval 选模总分 {rank[0]:.1%}  让分阶梯 {ladder:.1%}  两阶段强基线 {strong:.1%}"
-                      f"  留出 {holdout:.1%}  原版平均 {mean_win:.1%}"
+                      + (f"  留出 {holdout:.1%}  原版平均 {mean_win:.1%}" if rotating else "")
                       + (f"  对 best.pt {vs_best:.0%}" if vs_best is not None else ""), flush=True)
                 if rank > best:
                     best, best_state = rank, state

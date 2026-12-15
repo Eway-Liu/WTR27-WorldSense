@@ -16,6 +16,7 @@ from simulation.arena.baselines import (COMBINATIONS, HELP, HOLDOUT, LEGACY, NAM
                                         make)
 from simulation.arena.match import play
 from simulation.metrics import game_metrics, summarize
+from simulation.process import use_full_speed
 
 
 def kind(i):
@@ -30,7 +31,7 @@ def matchup(model, opponent, args):
         pols = [None, None]
         pols[side] = model if model is not None else make(args.player, pair)
         pols[1 - side] = make(opponent, pair)
-        sim = play(pols, seed=pair, perf=eval_perf(pair, side, args.opp_perf, args.jitter))
+        sim = play(pols, seed=pair, perf=eval_perf(pair, side, args.opp_perf, args.jitter), light=True)
         scores = sim.scores()
         stats = game_metrics(sim, side)
         full = [kind(t) for t in sim.full_towers(side)]
@@ -67,6 +68,7 @@ if __name__ == "__main__":
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--csv", help="另存每种对手的汇总结果")
     args = ap.parse_args()
+    use_full_speed()
     if args.games <= 0 or not math.isfinite(args.opp_perf) or args.opp_perf <= 0:
         ap.error("局数与性能系数必须为正数")
     if not 0 <= args.jitter < 1:
