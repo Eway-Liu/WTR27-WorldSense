@@ -10,8 +10,10 @@ import csv
 import math
 from contextlib import nullcontext
 
+from common.config import EVAL_JITTER, eval_perf
 from common.field import SITES
-from simulation.arena.baselines import COMBINATIONS, HELP, LEGACY, NAMES, is_baseline, make
+from simulation.arena.baselines import (COMBINATIONS, HELP, HOLDOUT, LEGACY, NAMES, TRAINING, is_baseline,
+                                        make)
 from simulation.arena.match import play
 from simulation.metrics import game_metrics, summarize
 
@@ -28,9 +30,7 @@ def matchup(model, opponent, args):
         pols = [None, None]
         pols[side] = model if model is not None else make(args.player, pair)
         pols[1 - side] = make(opponent, pair)
-        perf = [1.0, 1.0]
-        perf[1 - side] = args.opp_perf
-        sim = play(pols, seed=pair, perf=perf)
+        sim = play(pols, seed=pair, perf=eval_perf(pair, side, args.opp_perf, args.jitter))
         scores = sim.scores()
         stats = game_metrics(sim, side)
         full = [kind(t) for t in sim.full_towers(side)]
@@ -59,15 +59,19 @@ def display(row):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("player", help=f"模型文件路径，或 {HELP}")
-    ap.add_argument("--opponents", nargs="+", default=["legacy"], help="legacy（默认）、new、all 或指定基线名")
+    ap.add_argument("--opponents", nargs="+", default=["legacy"],
+                    help="legacy（默认）、new、all、\ntraining（训练池）、holdout（留出组）或指定基线名")
     ap.add_argument("--games", type=int, default=100, help="对每个基线打的局数（红蓝交替）")
     ap.add_argument("--opp-perf", type=float, default=1.0, help="对手 BR 性能系数")
+    ap.add_argument("--jitter", type=float, default=EVAL_JITTER, help="双方各性能参数的随机扰动幅度，0 为固定性能")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--csv", help="另存每种对手的汇总结果")
     args = ap.parse_args()
     if args.games <= 0 or not math.isfinite(args.opp_perf) or args.opp_perf <= 0:
         ap.error("局数与性能系数必须为正数")
-    groups = {"legacy": LEGACY, "new": COMBINATIONS, "all": NAMES}
+    if not 0 <= args.jitter < 1:
+        ap.error("扰动幅度必须在 [0, 1) 内")
+    groups = {"legacy": LEGACY, "new": COMBINATIONS, "all": NAMES, "training": TRAINING, "holdout": HOLDOUT}
     opponents = dict.fromkeys(n for key in args.opponents for n in groups.get(key, (key,)))
     model = None
     try:
@@ -81,7 +85,7 @@ if __name__ == "__main__":
     except ValueError as exc:
         ap.error(str(exc))
 
-    print(f"{args.player}，每个对手 {args.games} 局，对手性能 x{args.opp_perf}")
+    print(f"{args.player}，每个对手 {args.games} 局，对手性能 x{args.opp_perf}，扰动 ±{args.jitter:.0%}")
     print("对手 | 胜/待裁判/负 胜率 | 均分:对手均分 分差 | 解锁/接取/安放(s) | 抢石率 | "
           "安放时分差/安放后净分 | 抢石后胜率(局)/失石后胜率(局) | 末30秒净分 | 全塔(专属/L1公共/L2) | 翻转")
     try:
@@ -91,7 +95,7 @@ if __name__ == "__main__":
     with output as f:
         writer = None
         for name in opponents:
-            row = dict(player=args.player, opponent=name, perf=args.opp_perf, seed=args.seed,
+            row = dict(player=args.player, opponent=name, perf=args.opp_perf, jitter=args.jitter, seed=args.seed,
                        **matchup(model, name, args))
             display(row)
             if f is not None:

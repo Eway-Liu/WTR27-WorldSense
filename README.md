@@ -79,7 +79,7 @@ python play.py --red 05-strict-builder --blue 02-opportunistic-adaptive --speed 
 
 [抢石阶段](simulation/arena/openings.py)按红方塔号指定，蓝方自动镜像。默认池包含 `05`、`15`、`07`、`02` 的 `strict` 和 `opportunistic` 两种方式，以及 `20` 的 `opportunistic` 方式。严格模式依次争夺目标塔，灵活模式已有一座全塔时可提前翻转其他公共塔顶。解锁后利用运输时间补地块、清空载物位并接石。还可以手动指定池外合法顺序，例如 `50-strict-planner`。
 
-**任一方安放五色石后**，基线在下一次决策时使用[后续战术](simulation/arena/tactics.py)。9 种开局与下列 7 种战术共组成 63 种默认组合。
+**任一方安放五色石后**，基线在下一次决策时使用[后续战术](simulation/arena/tactics.py)。9 种开局与下列 7 种战术共组成 63 种默认组合，训练只用其中 12 种，见[对手池](docs/decision-v7.md#回报与对手池)。
 
 | 战术 | 决策规则 |
 | --- | --- |
@@ -93,7 +93,7 @@ python play.py --red 05-strict-builder --blue 02-opportunistic-adaptive --speed 
 
 ## 训练与评估
 
-仓库不附带权重，`runs/` 也不纳入 Git。组员间需单独传递 v7 权重，v6 及更早的检查点无法加载或续训。**新实验请使用空目录**，以免覆盖已有结果。
+仓库不附带权重，`runs/` 也不纳入 Git。组员间需单独传递 v7 权重，v6 及更早的检查点无法加载或续训。**新实验请使用空目录**，以免覆盖已有结果。选模标准改动前的检查点不能在原目录续训，需把 `latest.pt` 单独复制到新目录，再用 `--run 新目录 --resume` 接着训练。
 
 ### 用 CPU 试跑一轮
 
@@ -149,7 +149,7 @@ python train.py --device cuda --bf16 --workers 4 --games 4 --iterations 2 --resu
 | ------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `latest.pt`             | 每次评估后和训练正常结束时保存。含网络、优化器、对手池与随机数状态，供续训使用                        |
 | `best.pt`               | 首次评估后生成，之后仅在[选模排名](docs/decision-v7.md#如何选择最佳模型)提高时更新。用于对战和独立评估 |
-| `eval.csv`              | 保留原有五种对手、四个性能档位的胜率和分差                                                            |
+| `eval.csv`              | 选模总分及其组成、留出基线胜率，以及原有五种对手和两种两阶段强基线在各档位的胜率与分差 |
 | `eval_stages.csv`       | 每次评估按对手和性能档位追加分阶段指标，包括轮换的两阶段对手和已有的最佳模型 |
 | `events.out.tfevents.*` | TensorBoard 记录的损失、预测指标、评估结果和采样吞吐量                                                |
 
@@ -157,12 +157,13 @@ python train.py --device cuda --bf16 --workers 4 --games 4 --iterations 2 --resu
 
 ### 独立评估
 
-[评估脚本](evaluate.py)默认对原有五种对手各打 100 局，使用相同种子配对换边。用 `--opponents new` 评估 63 种新组合，`all` 评估全部 68 种，也可列出指定对手。每种对手各打 `--games` 局，建议用偶数。可用 `--csv` 导出到新文件，已存在的文件不会被覆盖。
+[评估脚本](evaluate.py)默认对原有五种对手各打 100 局，使用相同种子配对换边。用 `--opponents new` 评估 63 种新组合，`all` 评估全部 68 种，`training` 评估 14 种训练对手，`holdout` 评估 14 种不参与训练的 `07-*`，也可列出指定对手。双方各性能参数默认有 ±10% 随机扰动，`--jitter 0` 可恢复固定性能。每种对手各打 `--games` 局，建议用偶数。可用 `--csv` 导出到新文件，已存在的文件不会被覆盖。
 
 ```bash
 python evaluate.py runs/strategy-v7/best.pt --games 100 --seed 42
 python evaluate.py runs/strategy-v7/best.pt --games 100 --seed 42 --opp-perf 1.3
 python evaluate.py runs/strategy-v7/best.pt --opponents new --games 10 --csv runs/stages.csv
+python evaluate.py runs/strategy-v7/best.pt --opponents holdout --games 20
 python evaluate.py runs/strategy-v7/best.pt --opponents planner 05-strict-builder 05-opportunistic-adaptive --games 20
 ```
 
@@ -175,7 +176,7 @@ python evaluate.py runs/strategy-v7/best.pt --opponents planner 05-strict-builde
 | `stone_diff`、`post_net` | 任一方安放且已计入五色石得分时的分差，以及此后分差的变化。无人安放时两项均留空 |
 | `win_after_stone`、`comeback` | 本方安放后的胜率、对方安放后的翻盘率，分母分别为 `claimed` 和 `lost` |
 | `last30_net`、`final_diff` | 最后 30 秒的分差变化、终局分差，均含 TR 得分 |
-| `win_rate`、`draw_rate` | 直接获胜、待裁判的比例。分阶段表的胜率只计获胜局，原选模排名仍将待裁判计为半胜 |
+| `win_rate`、`draw_rate` | 直接获胜、待裁判的比例。分阶段表的胜率只计获胜局，选模排名仍将待裁判计为半胜 |
 
 若要排查两车长时间互相卡位，可单独运行以下命令。
 

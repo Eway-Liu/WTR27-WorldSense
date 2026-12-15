@@ -14,7 +14,8 @@ from common.rules import TOWER_STATES, tower_state_index
 from common.worldstate import Holding, WorldState, intent_index
 from simulation.arena.sim import Sim, Tower
 from simulation.frontends.self_info import SelfInfoSource
-from simulation.learning import future_targets, potential, sample_rivals, update_pool
+from simulation.learning import (future_targets, potential, rival_weight, sample_rivals, update_pool,
+                                 update_rates)
 from strategy.actions import FLIP_TOP, MIRROR, N_MACROS, PICK_BLOCK, PLACE_TOP, WAIT
 from strategy.mask import mask
 from strategy.model import Net
@@ -138,6 +139,42 @@ def test_phase_reward_and_league():
     assert [x["iter"] for x in pool] == [1, 2, 3, 4]
 
 
+def test_baseline_rates_favor_hard_rivals(monkeypatch):
+    rates = {"easy": .5, "hard": .5, "unseen": .5}
+    for _ in range(20):
+        update_rates(rates, [SimpleNamespace(rival="easy", outcome=1.), SimpleNamespace(rival="hard", outcome=0.),
+                             SimpleNamespace(rival=None, outcome=1.), SimpleNamespace(rival=5, outcome=1.)])
+    assert rates["hard"] < .05 < rates["unseen"] == .5 < .95 < rates["easy"]
+    assert rival_weight(rates["hard"]) > 5 * rival_weight(rates["easy"]) > 0
+
+    # 采样按该权重选规则基线，并把名字记进对局供更新胜率
+    monkeypatch.setattr(train, "P_SELF", 0.)
+    state = train.cpu_state(Net(32))
+    eps = train.collect((state, [], 32, 3, 0, {"planner": 0., "l2": 1.}))
+    assert len(eps) == 3 and {e.rival for e in eps} <= {"planner", "l2"}
+
+
+def test_selection_weights_both_groups():
+    keys = train.LEGACY_KEYS + train.STRONG_KEYS
+    dif = dict.fromkeys(keys, 10.)
+    win = {k: float(k[0] in train.HARD) for k in keys}
+    rank, ladder, strong = train.selection(win, dif)
+    assert rank == (.5, .5, 10.) and (ladder, strong) == (1., 0.)
+    # 不在选模名单里的原版基线不影响排名
+    assert train.selection({**win, ("home", 1.0): 1.}, dif)[0] == rank
+    win.update(dict.fromkeys(train.STRONG_KEYS, 1.))
+    assert train.selection(win, dif)[0][0] == 1.
+
+
+def test_resume_refuses_old_selection(tmp_path, monkeypatch):
+    torch.save({"model": {}, "best": (.9,)}, tmp_path / "latest.pt")
+    (tmp_path / "eval.csv").write_text("old")
+    monkeypatch.setattr("sys.argv", ["train.py", "--device", "cpu", "--resume", "--run", str(tmp_path)])
+    with pytest.raises(SystemExit):
+        train.main()
+    assert (tmp_path / "eval.csv").read_text() == "old"
+
+
 def test_gaze_depends_on_selected_action():
     net = Net(32)
     obs, masks = torch.zeros(1, 3, OBS_DIM), torch.ones(1, 3, N_MACROS, dtype=torch.bool)
@@ -156,7 +193,7 @@ def test_explicit_cuda_never_silently_falls_back(monkeypatch):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_cuda_ppo_update():
     net = Net(32)
-    eps = train.collect((train.cpu_state(net), [], 32, 1, 12))
+    eps = train.collect((train.cpu_state(net), [], 32, 1, 12, {"planner": .5}))
     net.cuda()
     opt = torch.optim.Adam(net.parameters(), fused=True)
     for bf16 in ([False, True] if torch.cuda.is_bf16_supported() else [False]):

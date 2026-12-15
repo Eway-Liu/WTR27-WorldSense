@@ -1,9 +1,12 @@
 """demo 的全部可调参数。人工操作与神经网络共用同一套。"""
+import random
 from dataclasses import dataclass
 
 # 可以逐队单独调整的 BR 性能参数：移动速度和各原子动作的耗时
 PERF_KEYS = ("robot_speed", "climb_time", "pick_time", "place_base_time", "place_middle_time",
              "place_top_time", "flip_time", "stone_pick_time", "stone_place_time", "return_time")
+
+EVAL_JITTER = 0.1  # 评估时双方各性能参数的随机扰动幅度，避免固定性能下的对局几乎重复
 
 
 def perf_factors(p):
@@ -19,6 +22,17 @@ def perf_factors(p):
 def random_perf(rng, spread):
     """每个性能参数的系数各自在 1±spread 内独立随机。"""
     return {k: rng.uniform(1 - spread, 1 + spread) for k in PERF_KEYS}
+
+
+def eval_perf(seed, side, opp_perf, spread=EVAL_JITTER):
+    """评估一局的双方性能：被评估方在 side，对手整体乘 opp_perf。
+
+    扰动只由 seed 决定并跟随场地一侧，同种子换边的两局互相抵消。
+    """
+    rng = random.Random(seed)
+    perf = [random_perf(rng, spread) for _ in range(2)]
+    perf[1 - side] = {k: v * opp_perf for k, v in perf[1 - side].items()}
+    return perf
 
 
 def action_perf_key(action, has_base=False):

@@ -116,7 +116,8 @@ def test_collect_and_update_run():
     torch.manual_seed(0)
     net = Net(32)
     state = train.cpu_state(net)
-    episodes = train.collect((state, [(5, state)], 32, 4, 0))
+    episodes = train.collect((state, [(5, state)], 32, 4, 0, {"planner": .5}))
+    assert {e.rival for e in episodes} <= {None, 5, "planner"}
     assert episodes and all(e.future.shape == e.time.shape == e.delay.shape for e in episodes)
     for obs, msk, act, gaze, logp, val, rew, t, *_ in episodes:
         assert obs.shape == (len(act), OBS_DIM) and msk[np.arange(len(act)), act].all()

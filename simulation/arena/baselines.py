@@ -197,6 +197,10 @@ class Baseline:
 LEGACY = ("home", "l2", "flipper", "planner", "random")
 COMBINATIONS = tuple(f"{a}{b}-{mode}-{post}" for (a, b), mode in OPENINGS for post in POSTS)
 NAMES = LEGACY + COMBINATIONS
+# 训练对手池：去掉打法近似的组合，保留强开局和能克制它们的 20
+TRAINING = tuple(f"{route}-opportunistic-{post}" for route in ("05", "15", "02", "20")
+                 for post in ("builder", "lookahead", "denier")) + ("planner", "flipper")
+HOLDOUT = tuple(n for n in COMBINATIONS if n.startswith("07-"))  # 不参与训练和选模，只检查泛化
 HELP = f"{'、'.join(LEGACY)} 或两阶段基线（如 05-opportunistic-adaptive）"
 _COMPOSITE = re.compile(r"([0-9]{2})-([a-z]+)-([a-z]+)")
 

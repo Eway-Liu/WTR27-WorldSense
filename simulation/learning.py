@@ -23,7 +23,7 @@ class Episode(NamedTuple):
     future: np.ndarray
     delay: np.ndarray
     outcome: float
-    rival: int | None
+    rival: int | str | None  # 历史快照的轮次、规则基线名，自博弈为 None
 
 
 def future_targets(sim, team, times):
@@ -55,12 +55,27 @@ def potential(diff, remaining):
     return math.tanh(diff / (40. + min(160., remaining))) * min(1., remaining / 30.)
 
 
-def sample_rivals(pool, rng, n=2):
+def rival_weight(rate):
     """历史胜率越低越常遇到，留出均匀探索权重。"""
+    return 0.15 + (1. - rate) ** 2
+
+
+def _track(rate, episodes, rival):
+    results = [e.outcome for e in episodes if e.rival == rival]
+    return 0.8 * rate + 0.2 * sum(results) / len(results) if results else rate
+
+
+def update_rates(rates, episodes):
+    """更新学习方对各规则基线的滑动胜率。"""
+    for name in rates:
+        rates[name] = _track(rates[name], episodes, name)
+
+
+def sample_rivals(pool, rng, n=2):
     candidates = list(pool)
     selected = []
     while candidates and len(selected) < n:
-        weights = [0.15 + (1. - x["rate"]) ** 2 for x in candidates]
+        weights = [rival_weight(x["rate"]) for x in candidates]
         idx = rng.choices(range(len(candidates)), weights=weights)[0]
         x = candidates.pop(idx)
         selected.append((x["iter"], x["model"]))
@@ -69,9 +84,7 @@ def sample_rivals(pool, rng, n=2):
 
 def update_pool(pool, episodes, snapshot=None, limit=20):
     for x in pool:
-        results = [e.outcome for e in episodes if e.rival == x["iter"]]
-        if results:
-            x["rate"] = 0.8 * x["rate"] + 0.2 * sum(results) / len(results)
+        x["rate"] = _track(x["rate"], episodes, x["iter"])
     if snapshot is not None:
         it, model = snapshot
         pool.append({"iter": it, "model": model, "rate": 0.5})

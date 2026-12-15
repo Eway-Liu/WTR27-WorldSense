@@ -1,8 +1,12 @@
+from types import SimpleNamespace
+
 import pytest
 
+import evaluate
+from common.config import PERF_KEYS, eval_perf
 from common.field import BLUE, RED
 from common.rules import BLOCK, TOP
-from simulation.arena.baselines import (COMBINATIONS, LEGACY, NAMES, Baseline, make,
+from simulation.arena.baselines import (COMBINATIONS, HOLDOUT, LEGACY, NAMES, TRAINING, Baseline, make,
                                         rotating_opponents)
 from simulation.arena.match import play
 from simulation.arena.pilot import truth_valid
@@ -25,6 +29,22 @@ def test_pool_and_rotation():
                  "55-strict-flipper", "08-opportunistic-denier"):
         with pytest.raises(ValueError):
             make(name)
+
+
+def test_training_pool_excludes_holdout():
+    assert len(TRAINING) == len(set(TRAINING)) == 14 and set(TRAINING) <= set(NAMES)
+    assert len(HOLDOUT) == 14 and not set(HOLDOUT) & set(TRAINING)
+    for i in range(7):  # 每次轮换评估都有留出对手
+        assert set(rotating_opponents(i)) & set(HOLDOUT)
+
+
+def test_eval_perf_is_paired_and_scaled():
+    a, b = eval_perf(3, 0, 1.6), eval_perf(3, 1, 1.6)
+    assert a != eval_perf(4, 0, 1.6)
+    for k in PERF_KEYS:  # 扰动跟随场地一侧，换边后只有对手系数换位
+        assert .9 <= a[0][k] <= 1.1 and .9 <= b[1][k] <= 1.1
+        assert a[1][k] == pytest.approx(1.6 * b[1][k]) and b[0][k] == pytest.approx(1.6 * a[0][k])
+    assert eval_perf(3, 0, 1.6, 0) == [dict.fromkeys(PERF_KEYS, 1.0), dict.fromkeys(PERF_KEYS, 1.6)]
 
 
 @pytest.mark.parametrize("team,first", [(RED, 0), (BLUE, 9)])
@@ -130,3 +150,10 @@ def test_metrics_conditional_denominators_and_cutoffs():
     assert row["claimed"] == row["lost"] == 1
     assert row["comeback"] == 1 and row["win_after_stone"] == 0
     assert row["stone_rate"] == pytest.approx(1 / 3)
+
+
+def test_evaluate_script_matchup():
+    args = SimpleNamespace(player="planner", games=2, seed=0, opp_perf=1.0, jitter=.1)
+    row = evaluate.matchup(None, "planner", args)
+    # 同一策略换边、扰动跟随场地，两局互为镜像，分差抵消
+    assert row["games"] == 2 and row["final_diff"] == 0
