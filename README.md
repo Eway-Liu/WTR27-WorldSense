@@ -49,7 +49,7 @@ python evaluate.py planner --games 2 --seed 42
 
 ### 切换对手与倍速
 
-`--red` 和 `--blue` 都可以指定人工操作（`human`）、规则策略（`home`、`l2`、`flipper`、`planner`、`random`）或 v7 模型的 `.pt` 文件路径。
+`--red` 和 `--blue` 都可以指定人工操作（`human`）、原有规则策略（`home`、`l2`、`flipper`、`planner`、`random`）、[两阶段基线](#两阶段基线)或 v7 模型的 `.pt` 文件路径。
 
 ```bash
 # 控制红方，挑战更快的蓝方
@@ -68,6 +68,28 @@ python play.py --red planner --blue runs/strategy-v7/best.pt --speed 4
 从上到下可以看到相机画面和检测框、十座塔的状态概率、对手意图与比分估计，以及最近一次决策时的预测和动作。例如，`PLACE_BLOCK(4)` 表示向 4 号塔放地块，`SITE(4)` 表示云台看向该塔。
 
 人工和规则策略都没有独立的感知窗口。规则策略直接读取仿真真值。要观察神经网络如何根据有限视野决策，可以先[训练一个可加载的模型](#用-cpu-试跑一轮)。
+
+### 两阶段基线
+
+基线名按 `两位塔号-开局方式-后续战术` 组合。下面的红方按顺序建 0、5 号塔，蓝方采用 0、2 号塔的镜像路线，允许提前翻塔。
+
+```bash
+python play.py --red 05-strict-builder --blue 02-opportunistic-adaptive --speed 4
+```
+
+[抢石阶段](simulation/arena/openings.py)按红方塔号指定，蓝方自动镜像。默认池包含 `05`、`15`、`07`、`02` 的 `strict` 和 `opportunistic` 两种方式，以及 `20` 的 `opportunistic` 方式。严格模式依次争夺目标塔，灵活模式已有一座全塔时可提前翻转其他公共塔顶。解锁后利用运输时间补地块、清空载物位并接石。还可以手动指定池外合法顺序，例如 `50-strict-planner`。
+
+**任一方安放五色石后**，基线在下一次决策时使用[后续战术](simulation/arena/tactics.py)。9 种开局与下列 7 种战术共组成 63 种默认组合。
+
+| 战术 | 决策规则 |
+| --- | --- |
+| `planner` | 沿用原有的单位时间收益估值 |
+| `builder` | 优先补地块，积累不会因翻顶而转移的分数 |
+| `flipper` | 优先选择预计每秒能改变最多分差的翻转 |
+| `denier` | 比较双方持物和完成时间，抢先操作对手有机会完成的公共塔 |
+| `endgame` | 平时使用 Planner，最后 30 秒考虑对手能否翻回，择机完成最后一次翻转 |
+| `lookahead` | 搜索最多三步取料、建塔和翻转，按预计净分和耗时选动作 |
+| `adaptive` | 根据实时分差选择抢建、干扰、规划或追分，最后 30 秒进入终局战术 |
 
 ## 训练与评估
 
@@ -127,21 +149,35 @@ python train.py --device cuda --bf16 --workers 4 --games 4 --iterations 2 --resu
 | ------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `latest.pt`             | 每次评估后和训练正常结束时保存。含网络、优化器、对手池与随机数状态，供续训使用                        |
 | `best.pt`               | 首次评估后生成，之后仅在[选模排名](docs/decision-v7.md#如何选择最佳模型)提高时更新。用于对战和独立评估 |
-| `eval.csv`              | 每次评估追加各对手、各性能档位的胜率和分差                                                            |
+| `eval.csv`              | 保留原有五种对手、四个性能档位的胜率和分差                                                            |
+| `eval_stages.csv`       | 每次评估按对手和性能档位追加分阶段指标，包括轮换的两阶段对手和已有的最佳模型 |
 | `events.out.tfevents.*` | TensorBoard 记录的损失、预测指标、评估结果和采样吞吐量                                                |
 
 在另一个终端激活同一环境，回到仓库根目录，运行 `tensorboard --logdir runs` 查看曲线。
 
 ### 独立评估
 
-用相同的随机种子分别测试同速和加速对手。[评估脚本](evaluate.py)中的 `--games 100` 表示对**每种**规则策略打 100 局，每条命令共 500 局。选用偶数局能让红蓝双方的出场次数相同。
+[评估脚本](evaluate.py)默认对原有五种对手各打 100 局，使用相同种子配对换边。用 `--opponents new` 评估 63 种新组合，`all` 评估全部 68 种，也可列出指定对手。每种对手各打 `--games` 局，建议用偶数。可用 `--csv` 导出到新文件，已存在的文件不会被覆盖。
 
 ```bash
 python evaluate.py runs/strategy-v7/best.pt --games 100 --seed 42
 python evaluate.py runs/strategy-v7/best.pt --games 100 --seed 42 --opp-perf 1.3
+python evaluate.py runs/strategy-v7/best.pt --opponents new --games 10 --csv runs/stages.csv
+python evaluate.py runs/strategy-v7/best.pt --opponents planner 05-strict-builder 05-opportunistic-adaptive --games 20
 ```
 
-输出包括胜、待裁判、负的局数，双方均分、五色石安放率、全塔分布和翻转次数。若要排查两车长时间互相卡位，可单独运行以下命令。
+[分阶段指标](simulation/metrics.py)均从被评估方看。独立评估还保留双方均分、全塔分布和翻转次数。无样本时终端显示 `—`，CSV 留空。
+
+| 字段 | 统计口径 |
+| --- | --- |
+| `unlock_s`、`pick_s`、`place_s` | 本方在争夺阶段解锁、接取、成功安放的平均比赛时刻，单位秒，各自只统计事件发生的局 |
+| `stone_rate`、`claimed`、`lost` | 本方安放局数占全部对局的比例、本方安放局数、对方安放局数 |
+| `stone_diff`、`post_net` | 任一方安放且已计入五色石得分时的分差，以及此后分差的变化。无人安放时两项均留空 |
+| `win_after_stone`、`comeback` | 本方安放后的胜率、对方安放后的翻盘率，分母分别为 `claimed` 和 `lost` |
+| `last30_net`、`final_diff` | 最后 30 秒的分差变化、终局分差，均含 TR 得分 |
+| `win_rate`、`draw_rate` | 直接获胜、待裁判的比例。分阶段表的胜率只计获胜局，原选模排名仍将待裁判计为半胜 |
+
+若要排查两车长时间互相卡位，可单独运行以下命令。
 
 ```bash
 python -m simulation.tools.jam_stats --red planner --blue runs/strategy-v7/best.pt

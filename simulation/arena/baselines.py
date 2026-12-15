@@ -5,18 +5,23 @@
 """
 import math
 import random
+import re
 
-from common.field import SITES, TRANSFER, team_side
-from common.rules import BLOCK, TOP
+from common.field import BLUE, SITES, TRANSFER, team_side
+from common.rules import BLOCK, TOP, protected
 from strategy.actions import (DISCARD_BLOCK, FLIP_TOP, PICK_BLOCK, PICK_STONE, PICK_TOP, PLACE_BLOCK,
                               PLACE_STONE, PLACE_TOP, WAIT)
 
+from .openings import MODES, OPENINGS, opening_move
 from .pilot import truth_valid
+from .tactics import POSTS, post_move
 
 
 def _order(team, style):
     # 组内按几何排序（先北后南），不依赖塔位编号，红蓝双方的顺序互为镜像
-    north = lambda s: -s.x
+    def north(s):
+        return -s.x
+
     own = [s.id for s in sorted(SITES, key=north) if s.owner == team]
     pub1 = [s.id for s in sorted(SITES, key=north) if s.owner is None and s.level == 1]
     l2 = [s.id for s in sorted(SITES, key=lambda s: (s.y * team_side(team) <= 0, -s.x))  # 先用靠本方一侧的
@@ -36,7 +41,9 @@ class Greedy:
         self.style = style
 
     def __call__(self, sim, team):
-        ok = lambda m: truth_valid(sim, team, m)
+        def ok(m):
+            return truth_valid(sim, team, m)
+
         r = sim.robots[team]
         order = _order(team, self.style)
         if ok(PLACE_STONE):
@@ -77,7 +84,9 @@ class Planner:
 
     def __call__(self, sim, team):
         c, r = sim.cfg, sim.robots[team]
-        ok = lambda m: truth_valid(sim, team, m)
+        def ok(m):
+            return truth_valid(sim, team, m)
+
         if ok(PLACE_STONE):
             return PLACE_STONE
         if ok(PICK_STONE):
@@ -164,8 +173,49 @@ class Random:
         return self.rng.choice([m for m in range(DISCARD_BLOCK) if truth_valid(sim, team, m)])
 
 
+class Baseline:
+    """红方视角的有序塔位、抢石方式、安放后的战术。"""
+
+    uses_truth = True
+
+    def __init__(self, opening, mode, post):
+        if (len(opening) != 2 or len(set(opening)) != 2
+                or any(i not in range(len(SITES)) or SITES[i].owner == BLUE for i in opening)
+                or not protected(opening)):
+            raise ValueError(f"无效的抢石塔位 {opening}")
+        if mode not in MODES or post not in POSTS:
+            raise ValueError(f"无效的执行方式或战术 {mode}, {post}")
+        self.opening, self.mode, self.post = opening, mode, post
+        self.planner = Planner()
+
+    def __call__(self, sim, team):
+        if sim.pedestal is None:
+            return opening_move(sim, team, self.opening, self.mode)
+        return post_move(sim, team, self.post, self.planner)
+
+
+LEGACY = ("home", "l2", "flipper", "planner", "random")
+COMBINATIONS = tuple(f"{a}{b}-{mode}-{post}" for (a, b), mode in OPENINGS for post in POSTS)
+NAMES = LEGACY + COMBINATIONS
+HELP = f"{'、'.join(LEGACY)} 或两阶段基线（如 05-opportunistic-adaptive）"
+_COMPOSITE = re.compile(r"([0-9]{2})-([a-z]+)-([a-z]+)")
+
+
+def rotating_opponents(index):
+    """每种开局取一种后续战术，七次评估覆盖全池。"""
+    return [f"{a}{b}-{mode}-{POSTS[(i + index) % len(POSTS)]}"
+            for i, ((a, b), mode) in enumerate(OPENINGS)]
+
+
+def is_baseline(name):
+    return name in LEGACY or _COMPOSITE.fullmatch(name) is not None
+
+
 def make(name, seed=None):
-    return Random(seed) if name == "random" else Planner() if name == "planner" else Greedy(name)
-
-
-NAMES = ("home", "l2", "flipper", "planner", "random")
+    if name in LEGACY:
+        return Random(seed) if name == "random" else Planner() if name == "planner" else Greedy(name)
+    match = _COMPOSITE.fullmatch(name)
+    if not match:
+        raise ValueError(f"未知基线 {name}，可用 {HELP}")
+    route, mode, post = match.groups()
+    return Baseline(tuple(map(int, route)), mode, post)

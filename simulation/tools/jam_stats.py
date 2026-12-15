@@ -10,7 +10,7 @@ import argparse
 import math
 
 from common.config import Config
-from simulation.arena.baselines import NAMES, make
+from simulation.arena.baselines import HELP, is_baseline, make
 from simulation.arena.match import Agent
 from simulation.arena.sim import Sim
 
@@ -20,7 +20,7 @@ STILL = 50.0     # mm
 
 
 def policy(name):
-    if name in NAMES:
+    if is_baseline(name):
         return make(name)
     from strategy.model import load_policy
     return load_policy(name)
@@ -53,7 +53,7 @@ def jams(red, blue, seed):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("--red", default="planner", help=f"模型文件路径，或 {'、'.join(NAMES)}")
+    ap.add_argument("--red", default="planner", help=f"模型文件路径，或 {HELP}")
     ap.add_argument("--blue", default="planner")
     ap.add_argument("--games", type=int, default=6)
     ap.add_argument("--seed", type=int, default=0)

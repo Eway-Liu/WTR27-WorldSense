@@ -14,7 +14,7 @@
 import argparse
 import csv
 import copy
-from functools import lru_cache
+from functools import lru_cache, partial
 import multiprocessing as mp
 import os
 import random
@@ -26,7 +26,8 @@ from torch.nn import functional as F
 
 from common.config import Config, random_perf
 from simulation.learning import Episode, future_targets, potential, sample_rivals, update_pool
-from simulation.arena.baselines import NAMES, make
+from simulation.arena.baselines import LEGACY, NAMES, rotating_opponents, make
+from simulation.metrics import game_metrics, summarize
 from simulation.arena.match import Match, play
 from strategy.actions import GAZE_AUTO, Decision, gaze_to_real, to_real
 from strategy.model import Net, NetPolicy, build
@@ -158,8 +159,8 @@ def collect(args):
     return out
 
 
-def evaluate(args):
-    """对一个对手打 n 局（红蓝各半），返回 (对手名, 对手性能, 胜, 平, 平均分差)。
+def evaluate(args, *, detailed=False):
+    """返回 (对手名, 对手性能, 胜, 平, 平均分差)，detailed 时改为返回对手名、性能与逐局指标。
 
     opp 为规则基线名，或 ("best", 权重)：与另一个模型对战。模型对模型时双方都按概率采样，
     否则两个确定性策略每局几乎打成一样，胜率只取决于同 tick 抢先的随机数。
@@ -171,7 +172,7 @@ def evaluate(args):
     else:
         name, other = opp[0], NetPolicy(_net(opp[1], hidden), greedy=False)
         policy = NetPolicy(_net(state, hidden), greedy=False)
-    wins = draws = total = 0
+    games = []
     for i in range(n):
         side = i % 2
         pols = [None, None]
@@ -181,10 +182,11 @@ def evaluate(args):
         perf = [1.0, 1.0]
         perf[1 - side] = opp_perf
         sim = play(pols, seed=pair, perf=perf)
-        s, winner = sim.scores(), sim.winner()
-        d = s[side] - s[1 - side]
-        wins, draws, total = wins + (winner == side), draws + (winner is None), total + d
-    return name, opp_perf, wins, draws, total / n
+        games.append(game_metrics(sim, side))
+    if detailed:
+        return name, opp_perf, games
+    return (name, opp_perf, sum(g["win_rate"] for g in games), sum(g["draw_rate"] for g in games),
+            sum(g["final_diff"] for g in games) / n)
 
 
 def gae(rew, val, t):
@@ -322,11 +324,12 @@ def main():
     from torch.utils.tensorboard import SummaryWriter
     tb = SummaryWriter(args.run)
     log_path = os.path.join(args.run, "eval.csv")
+    stages_path = os.path.join(args.run, "eval_stages.csv")
     if not (args.resume and os.path.exists(log_path)):
         with open(log_path, "w", newline="") as f:
             csv.writer(f).writerow(["iter", "steps", "hours", "ladder", "mean_win", "vs_best"]
                                    + [f"{k}_{n}_x{p}" for p in EVAL_PERF for k in ("win", "diff")
-                                      for n in NAMES])
+                                      for n in LEGACY])
     print(f"device={device} workers={args.workers} games/iter={args.workers * args.games} run={args.run}")
 
     def save(path, full=True):
@@ -363,7 +366,9 @@ def main():
             update_pool(snapshots, episodes, (it, cpu_state(net)) if it % 5 == 0 else None, MAX_SNAPSHOTS)
             if it % args.eval_every == 0:
                 state = cpu_state(net)
-                keys = [(name, p) for p in EVAL_PERF for name in NAMES]
+                keys = [(name, p) for p in EVAL_PERF for name in LEGACY]
+                rotating = rotating_opponents(it // args.eval_every - 1)
+                keys.extend((name, 1.0) for name in rotating)
                 per = max(1, args.workers // len(keys))
                 n = 2 * -(-args.eval_games // (2 * per))
                 eval_seed = 100000000 + args.seed
@@ -371,31 +376,44 @@ def main():
                         for name, p in keys for j in range(per)]
                 if best_state is not None:  # 与当前 best.pt 对战
                     jobs.append((state, net.hidden, ("best", best_state), 1.0, n * per, eval_seed))
-                res = pool.map(evaluate, jobs)
-                win = {k: np.mean([(w + d / 2) / n for nm, p, w, d, _ in res if (nm, p) == k]) for k in keys}
-                dif = {k: np.mean([x for nm, p, _, _, x in res if (nm, p) == k]) for k in keys}
-                mean_win = float(np.mean(list(win.values())))
+                batches = {}
+                for name, perf, games in pool.map(partial(evaluate, detailed=True), jobs):
+                    batches.setdefault((name, perf), []).extend(games)
+                stats = {k: summarize(games) for k, games in batches.items()}
+                win = {k: row["win_rate"] + row["draw_rate"] / 2 for k, row in stats.items()}
+                dif = {k: row["final_diff"] for k, row in stats.items()}
+                mean_win = float(np.mean([win[name, p] for name in LEGACY for p in EVAL_PERF]))
                 hard = [(name, p) for p in EVAL_PERF[1:] for name in HARD]
                 ladder = float(np.mean([win[k] for k in hard]))
-                vs_best = [(w + d / 2) / (n * per) for nm, _, w, d, _ in res if nm == "best"]
+                vs_best = win.get(("best", 1.0))
+                with open(stages_path, "w" if it == args.eval_every and not args.resume else "a", newline="") as f:
+                    writer = csv.writer(f)
+                    if not f.tell():
+                        writer.writerow(["iter", "steps", "opponent", "perf", *next(iter(stats.values()))])
+                    for (name, p), row in stats.items():
+                        writer.writerow([it, steps, name, p, *row.values()])
+                        for k, value in row.items():
+                            if value is not None:
+                                tb.add_scalar(f"stages_x{p}/{name}/{k}", value, steps)
                 for name, p in keys:
                     tb.add_scalar(f"eval_x{p}/win_{name}", win[name, p], steps)
                     tb.add_scalar(f"eval_x{p}/diff_{name}", dif[name, p], steps)
                 tb.add_scalar("eval/ladder", ladder, steps)
                 tb.add_scalar("eval/mean_win", mean_win, steps)
-                if vs_best:
-                    tb.add_scalar("eval/win_vs_best", vs_best[0], steps)
+                if vs_best is not None:
+                    tb.add_scalar("eval/win_vs_best", vs_best, steps)
                 with open(log_path, "a", newline="") as f:
                     csv.writer(f).writerow([it, steps, f"{hours:.3f}", f"{ladder:.3f}", f"{mean_win:.3f}",
-                                            f"{vs_best[0]:.3f}" if vs_best else ""]
+                                            f"{vs_best:.3f}" if vs_best is not None else ""]
                                            + [x for p in EVAL_PERF for x in
-                                              [f"{win[n_, p]:.3f}" for n_ in NAMES]
-                                              + [f"{dif[n_, p]:.0f}" for n_ in NAMES]])
+                                              [f"{win[n_, p]:.3f}" for n_ in LEGACY]
+                                              + [f"{dif[n_, p]:.0f}" for n_ in LEGACY]])
                 for p in EVAL_PERF:
                     print(f"  eval 对手x{p}  " + "  ".join(f"{n_} {win[n_, p]:.0%} ({dif[n_, p]:+.0f})"
-                                                           for n_ in NAMES), flush=True)
+                                                           for n_ in LEGACY), flush=True)
+                print("  eval 两阶段同速  " + "  ".join(f"{name} {win[name, 1.0]:.0%}" for name in rotating))
                 print(f"  eval 让分阶梯 {ladder:.1%}  基线平均 {mean_win:.1%}"
-                      + (f"  对 best.pt {vs_best[0]:.0%}" if vs_best else ""), flush=True)
+                      + (f"  对 best.pt {vs_best:.0%}" if vs_best is not None else ""), flush=True)
                 standard = float(np.mean([win[name, 1.0] for name in HARD]))
                 rank = ((standard + ladder) / 2, standard, float(np.mean([dif[k] for k in hard])))
                 if rank > best:

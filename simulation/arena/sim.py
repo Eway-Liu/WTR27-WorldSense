@@ -82,6 +82,9 @@ class Sim:
         self.stone_eta = [None, None]      # TR 把五色石送达传递区的时刻
         self.stone_ready = [False, False]  # 五色石在传递区等待交接
         self.pedestal = None               # 把五色石放上中央基座的队伍
+        self.unlock_times = [None, None]
+        self.stone_scores = None          # 刚计入五色石时，保留同 tick 内的操作顺序
+        self.closing_scores = [0, 0]      # 最后 30 秒开始时
         self.events = []                   # (t, team, action, success)
 
     @property
@@ -277,6 +280,7 @@ class Sim:
             r.stone = True
         elif kind == "stone":  # 规则 3.6.9：首个安放的五色石唯一有效，其余作废
             self.pedestal = team
+            self.stone_scores = self.scores()
             for o in self.robots:
                 o.stone = False
             self.stone_ready = [False, False]
@@ -311,6 +315,7 @@ class Sim:
             if protected(full):
                 self.unlocked[team] = True
                 if self.pedestal is None:  # TR 去取五色石，期间不投放
+                    self.unlock_times[team] = self.t
                     self.stone_eta[team] = self.t + self.cfg.stone_fetch_time
                     self.next_delivery[team] += self.cfg.stone_fetch_time
 
@@ -395,6 +400,8 @@ class Sim:
         """推进一个 tick。commands 为 {team: Command}，缺省视为原地不动。"""
         if self.done:
             return
+        if self.tick == math.ceil((self.cfg.match_time - 30) / self.cfg.dt - 1e-9):
+            self.closing_scores = self.scores()
         order = [RED, BLUE]
         if self.rng.random() < 0.5:  # 同一 tick 内抢同一座塔时随机决定先后
             order.reverse()

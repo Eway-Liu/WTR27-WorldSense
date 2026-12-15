@@ -8,7 +8,7 @@ from common.rules import tower_state_index
 from common.worldstate import Holding
 from common.detections import FrameDetections, TowerObs
 from simulation.arena import pilot as pilot_mod
-from simulation.arena.baselines import NAMES, make
+from simulation.arena.baselines import LEGACY, make
 from simulation.arena.match import Match, play
 from simulation.arena.sim import BLOCK, Tower
 from strategy.actions import GAZE_AUTO, GAZE_SITE, PLACE_BLOCK, WAIT, Decision
@@ -129,8 +129,8 @@ def test_truth_policy_aborts_when_truth_premise_fails():
     assert seat.ws.me.last.status == "aborted" and seat.ws.me.current is None
 
 
-@pytest.mark.parametrize("a", NAMES)
-@pytest.mark.parametrize("b", NAMES)
+@pytest.mark.parametrize("a", LEGACY)
+@pytest.mark.parametrize("b", LEGACY)
 def test_baselines_still_play_full_matches(a, b):
     sim = play([make(a, 1), make(b, 2)], seed=5)
     assert sim.done
