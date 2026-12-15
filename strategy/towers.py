@@ -31,7 +31,7 @@ def _layer_classes():
 
 BASE_CLS, MIDDLE_CLS, TOP_CLS = _layer_classes()
 N_LAYERS = np.array([len(b) for b, _ in TOWER_STATES])
-_COLOR_COUNT = tuple(np.array([float(sum(1 for c in b if c == team)) for b, _ in TOWER_STATES]) for team in (0, 1))
+_LAYER_IS = np.array([[cls == team + 1 for cls in (BASE_CLS, MIDDLE_CLS, TOP_CLS)] for team in (0, 1)], dtype=float)
 _TOP_IS = tuple((TOP_CLS == team + 1).astype(float) for team in (0, 1))
 _INDEX = {s: i for i, s in enumerate(TOWER_STATES)}
 
@@ -73,6 +73,28 @@ def _growth():
 
 
 GROWTH = _growth()
+
+
+def _growth_by_layer():
+    """[3, 15, 15]：GROWTH 按变化涉及的最高一层（塔基 / 中段 / 塔顶）拆开，三份之和等于 GROWTH。"""
+    changed = np.array([cls[:, None] != cls[None, :] for cls in (BASE_CLS, MIDDLE_CLS, TOP_CLS)])
+    highest = np.where(changed[2], 2, np.where(changed[1], 1, 0))
+    return np.array([GROWTH * (highest == k) for k in range(3)])
+
+
+GROWTH_BY_LAYER = _growth_by_layer()
+
+
+@lru_cache(maxsize=512)
+def _catch_up(visible):
+    """观测前混入的转移矩阵。塔只会向上长，变化是否被看到取决于变到的最高层：
+
+    按该层可见比例加权，没看到的层保留原有判断，不会因为反复看到塔基而变得不确定。
+    """
+    g = GROWTH_PRIOR * np.tensordot(np.array(visible, dtype=float), GROWTH_BY_LAYER, axes=1)
+    return g + np.diag(1 - g.sum(axis=1))
+
+
 UP = (GROWTH > 0) | np.eye(N_TOWER_STATES, dtype=bool)   # UP[i, j]：状态 j 等于 i 或可由 i 长成
 
 
@@ -157,10 +179,9 @@ class TowerBeliefs:
             moved = self.probs * feasible * p[:, None]
             self.probs += moved @ move - moved
 
-    def _prior(self, site):
-        """观测前的先验：混入少量预测没覆盖到的长高 / 翻转。"""
-        prior = self.probs[site]
-        return (1 - GROWTH_PRIOR) * prior + GROWTH_PRIOR * prior @ GROWTH
+    def _prior(self, site, visible=(1, 1, 1)):
+        """观测前的先验：混入少量预测没覆盖到的长高 / 翻转，只涉及看得见的层。"""
+        return self.probs[site] @ _catch_up(visible)
 
     def _post(self, site, post):
         post = post * self._action_support[site]
@@ -196,7 +217,7 @@ class TowerBeliefs:
             self.locked[site] = None
             self._post(site, lik)
         else:
-            proposal = self._prior(site)
+            proposal = self._prior(site, tuple(obs.visible))
             if locked is not None:
                 proposal *= UP[locked]
             # 小概率保留与当前图像假设不一致的状态，不突破本机日志约束。
@@ -212,9 +233,9 @@ class TowerBeliefs:
     def p_layers_at_least(self, site, n):
         return float(self.probs[site][N_LAYERS >= n].sum())
 
-    def expected_blocks(self, site, team):
-        """塔位上 team 颜色地块数的期望。"""
-        return float(self.probs[site] @ _COLOR_COUNT[team])
+    def p_layers(self, site):
+        """[队伍][塔基, 中段, 塔顶]：该塔位各层属于该队的概率。"""
+        return (_LAYER_IS @ self.probs[site]).tolist()
 
     def p_top(self, team):
         """各塔位塔顶属于 team 的概率（长度 10）。"""

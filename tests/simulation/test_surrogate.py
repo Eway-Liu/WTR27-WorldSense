@@ -1,10 +1,16 @@
 import math
+import random
+from types import SimpleNamespace
 
-from common.field import BLUE, PEDESTAL, RED, SITES, TRANSFER
+import pytest
+
+from common.field import BLUE, L2_HALF, PEDESTAL, RED, SITES, TRANSFER, legal
 from sense.rig import CameraRig
 from simulation.arena.sim import BLOCK, TOP, Sim, Tower
 from simulation.frontends.self_info import SelfInfoSource
 from simulation.frontends.surrogate import SurrogateFrontend
+from simulation.scene.arena_scene import camera_of
+from simulation.scene.sim_field import Field, tower_visibility
 
 
 def ready_at(team=RED, x=0.0, y=0.0, level=1, items=()):
@@ -36,7 +42,7 @@ def test_tower_in_fov_is_seen_and_behind_is_not():
     det = observe(sim)
     obs = {o.site_id: o for o in det.towers}
     assert obs[4].base.tolist() == [0, 0, 1] and obs[4].middle.tolist() == [1, 0, 0]
-    assert obs[4].visible == (1, 1, 1) and obs[4].top.tolist() == [1, 0, 0, 0]
+    assert min(obs[4].visible) > 0.5 and obs[4].visible[1] == 1 and obs[4].top.tolist() == [1, 0, 0, 0]
     aim(sim, RED, angle_offset=math.pi)
     assert 4 not in {o.site_id for o in observe(sim).towers}
 
@@ -50,6 +56,65 @@ def test_narrow_fov_excludes_side_targets():
     assert 4 not in {o.site_id for o in observe(sim).towers}
     aim(sim, RED, (tx, ty), angle_offset=half - math.radians(2))
     assert 4 in {o.site_id for o in observe(sim).towers}
+
+
+def layer_ratios(sim, site, team=RED, rig=None):
+    frame = SurrogateFrontend(rig or CameraRig()).observe(sim, team)[0]
+    return next((o.visible for o in frame.towers if o.site_id == site), None)
+
+
+def test_close_tower_is_only_partly_in_frame():
+    """平视相机贴近塔时，塔基下沿和塔顶都在画面外；退到 2 m 外整塔入镜。"""
+    site = SITES[4]
+    sim = ready_at(RED, x=site.x, y=site.y + 650)
+    aim(sim, RED, (site.x, site.y))
+    base, middle, top = layer_ratios(sim, 4)
+    assert 0 < base < 0.75 and 0 < top < 0.75 and middle > max(base, top)
+    sim.robots[RED].y = site.y + 2000
+    assert layer_ratios(sim, 4) == (1, 1, 1)
+
+
+def test_unseen_layer_reports_no_class():
+    """L1 上贴近 L2 塔时塔顶完全出画：该层可见比例为 0，类别概率均匀，不泄露真值。"""
+    site = next(s for s in SITES if s.level == 2 and s.y > 0)
+    sim = ready_at(RED, x=site.x, y=L2_HALF + 350)
+    sim.towers[site.id] = Tower([RED, BLUE], BLUE)
+    aim(sim, RED, (site.x, site.y))
+    obs = next(o for o in observe(sim).towers if o.site_id == site.id)
+    assert obs.visible[2] == 0 and obs.top.tolist() == [0.25] * 4
+    assert obs.visible[0] > 0 and obs.base.tolist() == [0, 1, 0]
+
+
+def test_platform_hides_only_the_lower_part_of_a_tower():
+    """隔着 L2 平台看对面的 L1 塔：塔基被挡住一部分，中段和塔顶不受影响。"""
+    sim = ready_at(RED, x=-2700, y=600)
+    aim(sim, RED, (SITES[4].x, SITES[4].y))
+    base, middle, top = layer_ratios(sim, 4)
+    assert base < 1 and middle == top == 1
+
+
+@pytest.mark.parametrize("rig", [CameraRig(), CameraRig(pitch=math.radians(20)),
+                                 CameraRig(mount_height=250, mount_forward=150, mount_left=-100)])
+def test_layer_ratios_match_3d_camera(rig):
+    """与 3D 相机仿真器逐层核对（同样只考虑平台遮挡）。"""
+    rng, field = random.Random(0), Field()   # 默认全为满塔，三层都有采样点
+    platform = SimpleNamespace(occluders=(field.l1, field.l2))
+    checked = differ = 0
+    while checked < 300:
+        level = rng.choice((1, 2))
+        x, y = rng.uniform(-3000, 3000), rng.uniform(-3000, 3000)
+        sim = ready_at(RED, x=x, y=y, level=level)
+        if not legal(RED, level, x, y, sim.cfg.robot_radius):
+            continue
+        sim.rig = rig
+        site = rng.choice(SITES)
+        aim(sim, RED, (site.x, site.y), angle_offset=rng.uniform(-0.8, 0.8))
+        expected = tuple(tower_visibility(camera_of(sim, RED), field.towers[site.id], platform)["by_layer"].values())
+        got = layer_ratios(sim, site.id, rig=rig) or (0, 0, 0)
+        assert got == pytest.approx(expected, abs=0.3), (x, y, level, site)
+        differ += got != pytest.approx(expected, abs=1e-3)
+        checked += 1
+    assert differ <= 6   # 两边水平视场相差 0.02°、遮挡判定容差不同，只有贴着边界的点会不一致
 
 
 def test_l2_blocks_l1_target_behind_it():

@@ -201,7 +201,7 @@ python -m simulation.tools.sim_app --shot out.png --cameras 1 --dist 800
 python -m simulation.tools.coverage_sweep --out runs/coverage
 ```
 
-**对战和训练**使用[代理前端](simulation/frontends/surrogate.py)。它根据水平视场（69.54°）、8 m 距离上限和 L2 平台遮挡判断可见性。感知窗口的检测框来自已知几何投影，近处的塔即使被判为可见，也可能超出渲染画面，面板会标注「画面外」。
+**对战和训练**使用[代理前端](simulation/frontends/surrogate.py)。它对每座塔的塔基、中段和塔顶分别计算可见比例，考虑相机位置、俯仰角、水平与垂直视场（69.54° × 42.64°）、8 m 距离上限和 L2 平台遮挡。对手、中央基座和传递区各用一个检测点，只检查水平视场、距离和平台遮挡，因此可能被判为可见却超出渲染画面，面板会标注「画面外」。
 
 ## 开发指南
 

@@ -20,6 +20,11 @@ class CameraRig:
     rate: float = 10.0
     self_view_pan: float = math.pi  # 看自己手持物时的云台转角（朝后）；必须为 π，仿真据此在 ±π 中取近的一侧
 
+    def position(self, x, y, heading):
+        """机体位于 (x, y)、车头单位向量为 heading 时，相机的平面位置。"""
+        (hx, hy), f, l = heading, self.mount_forward, self.mount_left
+        return x + f * hx - l * hy, y + f * hy + l * hx
+
     # 视场由内参算出（含主点偏移）：水平 69.54°，竖直 42.64°
     @property
     def fov_h(self):

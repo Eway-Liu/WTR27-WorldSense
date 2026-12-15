@@ -96,6 +96,46 @@ def test_partial_visibility_weakens_evidence():
     assert nothing.probs[0, 0] == 1
 
 
+def test_seeing_only_the_base_keeps_belief_about_upper_layers():
+    """一直只看到塔基：已知的"没有塔顶"、已知的塔顶归属都不因此变得不确定。"""
+    for top in (None, RED):
+        b = TowerBeliefs()
+        for _ in range(3):
+            b.observe(0, tower_obs(0, (RED, BLUE), top))
+        b.locked[0] = None
+        for _ in range(100):
+            b.observe(0, tower_obs(0, (RED, BLUE), top, visible=(1.0, 0.0, 0.0)))
+        assert b.probs[0, tower_state_index((RED, BLUE), top)] > 0.99
+
+
+def test_seeing_only_an_upper_layer_still_catches_up():
+    """只看到中段也足以说明塔基已经存在；塔顶被翻转时只看塔顶即可更新。"""
+    b = TowerBeliefs()
+    for _ in range(3):
+        b.observe(0, tower_obs(0, (RED, BLUE), visible=(0.0, 0.5, 0.0)))
+    assert b.probs[0][[tower_state_index((c, BLUE), None) for c in (RED, BLUE)]].sum() > 0.99
+    b = TowerBeliefs()
+    b.observe(0, tower_obs(0, (RED, BLUE), RED))
+    for _ in range(5):
+        b.observe(0, tower_obs(0, (RED, BLUE), BLUE, visible=(0.0, 0.0, 0.3)))
+    assert b.probs[0, tower_state_index((RED, BLUE), BLUE)] > 0.99
+
+
+def test_weakly_visible_change_still_counts_as_one_opponent_event():
+    """塔基只露出一点，信念要几帧才跟上：仍推断出一次（且只有一次）对方放块。
+
+    中段始终没看到，对手可能放了中段只是预测，不算事件。
+    """
+    wm = model()
+    wm._opp_holding = Holding.known(2, False, False)
+    site, steps = PUBLIC_L1.id, []
+    for k in range(20):
+        wm.update(frame(1.0 + 0.1 * k, towers=[tower_obs(site, (BLUE,), visible=(0.07, 0.0, 0.0))]))
+        steps.append(wm._towers.p_layers(site)[BLUE][0])
+    assert np.diff([0, *steps]).max() < 0.5 and steps[-1] > 0.95   # 没有哪一帧单独跨过事件阈值
+    assert wm._opp_holding.blocks.argmax() == 1
+
+
 def _hold_blocks_then_lose(wm, x, y, t=2.0):
     """对方 BR 在 (x, y) 被看到几帧、手里两块地块，之后离开视野。"""
     for k in range(4):

@@ -34,9 +34,10 @@ def tower_states(sim):
 
 
 def camera_of(sim, team):
-    """team 的云台相机：机器人平面位置、台面 + 安装高度、相机方位角与 rig 的视场。"""
+    """team 的云台相机：机器人平面位置加安装偏移、台面 + 安装高度、相机方位角与 rig 的视场。"""
     r, rig = sim.robots[team], sim.rig
-    return Camera(x=r.x, y=r.y, height=rig.mount_height, ground_z=scene_z(r.level),
+    x, y = rig.position(r.x, r.y, r.heading)
+    return Camera(x=x, y=y, height=rig.mount_height, ground_z=scene_z(r.level),
                   yaw_deg=math.degrees(sim.camera_bearing(team)), pitch_deg=math.degrees(rig.pitch),
                   fov_v_deg=math.degrees(rig.fov_v), aspect=rig.aspect, label=f"team{team}")
 

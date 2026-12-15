@@ -9,13 +9,34 @@ from common.rules import BLOCK, TOP
 from common.worldstate import Holding
 from common.detections import FrameDetections, Localization, MoverObs, PedestalObs, TowerObs, TransferObs
 from sense.rig import CameraRig
+from simulation.scene.sim_field import BLOCK_SKY, BLOCK_SOIL, Box
 
-SITE_SIGHT_HEIGHT = 175.0  # mm，塔位检测点统一取塔基中心高度
-MAX_RANGE = 8000.0         # mm，最远可检测距离
+MAX_RANGE = 8000.0   # mm，最远可检测距离
+NEAR = 200.0         # mm，相机前方小于此深度的点不成像（与 3D 相机仿真器一致）
 
 
 def _height(level):
     return L2_HEIGHT if level == 2 else 0.0
+
+
+def _tower_points():
+    """[塔位 × 层 × 14, 3]：塔基、中段、塔顶三层的采样点（顶点与面心），与 3D 相机仿真器相同。
+
+    空着的层按它将占据的空间采样：看到那里是空的，同样需要那片空间入镜。
+    """
+    points = []
+    for s in SITES:
+        z, layers = _height(s.level), []
+        for size in (BLOCK_SOIL, BLOCK_SOIL, BLOCK_SKY):
+            h = size / 2
+            layers.append(Box("", s.x - h, s.x + h, s.y - h, s.y + h, z, z + size).sample_points())
+            z += size
+        points.append(layers)
+    return np.array(points).reshape(-1, 3)
+
+
+TOWER_POINTS = _tower_points()
+BELOW_L2 = TOWER_POINTS[:, 2] < L2_HEIGHT
 
 
 def _occluded_by_l2(ox, oy, eye, x, y, z):
@@ -45,13 +66,27 @@ def _one_hot(n, i):
     return v
 
 
+@lru_cache(maxsize=8)
+def _unknown(n):
+    v = np.full(n, 1.0 / n)
+    v.flags.writeable = False
+    return v
+
+
 class SurrogateFrontend:
     def __init__(self, rig: CameraRig):
         self.rig = rig
+        self._pose, self._ratios = None, None   # 最近一次的相机位姿与各塔各层可见比例
+
+    def _camera(self, sim, team):
+        """相机光心 (x, y, z)，z 以 L1 台面为 0。"""
+        r = sim.robots[team]
+        return (*self.rig.position(r.x, r.y, r.heading), _height(r.level) + self.rig.mount_height)
 
     def _visible(self, sim, team, x, y, z):
-        r = sim.robots[team]
-        dx, dy = x - r.x, y - r.y
+        """单个检测点是否可见：水平视场、距离与平台遮挡。用于对手、中央基座和传递区。"""
+        ox, oy, eye = self._camera(sim, team)
+        dx, dy = x - ox, y - oy
         dist = math.hypot(dx, dy)
         if dist > MAX_RANGE:
             return False
@@ -59,8 +94,23 @@ class SurrogateFrontend:
             diff = (math.atan2(dy, dx) - sim.camera_bearing(team) + math.pi) % (2 * math.pi) - math.pi
             if abs(diff) > self.rig.fov_h / 2 + 1e-9:
                 return False
-        eye = _height(r.level) + self.rig.mount_height
-        return not _occluded_by_l2(r.x, r.y, eye, x, y, z)
+        return not _occluded_by_l2(ox, oy, eye, x, y, z)
+
+    def _tower_visibility(self, sim, team):
+        """[塔位, 层] 可见比例：该层采样点中落在画面内且未被平台遮挡的比例。不计塔与机器人的遮挡。"""
+        pose = ox, oy, eye, bearing, pitch = (*self._camera(sim, team), sim.camera_bearing(team), self.rig.pitch)
+        if pose == self._pose:   # 停着操作时位姿不变，塔位几何固定，直接沿用
+            return self._ratios
+        c, s, cp, sp = math.cos(bearing), math.sin(bearing), math.cos(pitch), math.sin(pitch)
+        local = (TOWER_POINTS - (ox, oy, eye)) @ np.array([[c * cp, s, -c * sp], [s * cp, -c, -s * sp], [sp, 0.0, cp]])
+        depth, right, up = local.T
+        seen = ((depth > NEAR) & (depth < MAX_RANGE) & (np.abs(right) <= math.tan(self.rig.fov_h / 2) * depth)
+                & (np.abs(up) <= math.tan(self.rig.fov_v / 2) * depth))
+        # 视点和目标都不低于 L2 台面时不可能被挡，只逐点检查其余的
+        for i in np.flatnonzero(seen if eye < L2_HEIGHT else seen & BELOW_L2).tolist():
+            seen[i] = not _occluded_by_l2(ox, oy, eye, *TOWER_POINTS[i].tolist())
+        self._pose, self._ratios = pose, seen.reshape(len(SITES), 3, -1).mean(axis=2).tolist()
+        return self._ratios
 
     def observe(self, sim, team, movers_only=False):
         """movers_only 时只检测对手（供只需避让的规则基线使用）。"""
@@ -84,11 +134,13 @@ class SurrogateFrontend:
 
     def _observe_field(self, sim, team, frame):
         """塔位、中央基座与双方传递区。"""
-        for site, tower in zip(SITES, sim.towers):
-            if self._visible(sim, team, site.x, site.y, _height(site.level) + SITE_SIGHT_HEIGHT):
-                layers = [_one_hot(3, tower.blocks[i] + 1 if len(tower.blocks) > i else 0) for i in (0, 1)]
-                top = _one_hot(4, 0 if tower.top is None else tower.top + 1)
-                frame.towers.append(TowerObs(site.id, (1, 1, 1), layers[0], layers[1], top))
+        for site, tower, visible in zip(SITES, sim.towers, self._tower_visibility(sim, team)):
+            if not any(visible):
+                continue
+            classes = [(3, tower.blocks[i] + 1 if len(tower.blocks) > i else 0) for i in (0, 1)]
+            classes.append((4, 0 if tower.top is None else tower.top + 1))
+            layers = [_one_hot(n, k) if v else _unknown(n) for v, (n, k) in zip(visible, classes)]
+            frame.towers.append(TowerObs(site.id, tuple(visible), *layers))
         if self._visible(sim, team, *PEDESTAL, L2_HEIGHT + PEDESTAL_HEIGHT):
             frame.pedestal = PedestalObs(_one_hot(3, 0 if sim.pedestal is None else sim.pedestal + 1))
         cap = sim.cfg.transfer_capacity + 1

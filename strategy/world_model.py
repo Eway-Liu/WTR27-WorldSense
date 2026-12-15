@@ -111,7 +111,7 @@ class WorldModel:
         self._intent[intent_index("other")] = 1.0
         self._eta = np.full(len(self._intent), np.nan)
         self._dur = np.ones(len(self._intent))
-        self._confirmed = [(0.0, 0.0, 0.0)] * len(SITES)   # 各塔位最近观测后的 (对方地块数, 对方塔顶, 本方塔顶) 期望
+        self._confirmed = [self._towers.p_layers(i) for i in range(len(SITES))]   # 各塔位推断事件的基准
         self._opp_transfer = None        # 最近一次对方传递区观测 (t, 地块期望, 天空块期望, 五色石)
         self._opp_seen_delivered = {BLOCK: 0.0, TOP: 0.0}   # 目击的对方送达数下界
         self._opp_unlock_p = 0.0
@@ -202,7 +202,7 @@ class WorldModel:
         kind = {"place": "place_block", "top": "place_top", "flip": "flip"}[rec.action[0]]
         if rec.ok:
             self._towers.act(i, self.team, kind, same_frame=abs(rec.t_end - self._tower_t[i]) <= T_EPS)
-            self._confirmed[i] = self._site_summary(i)
+            self._confirmed[i] = self._towers.p_layers(i)
         else:
             feasible, _ = TRANSITIONS[self.team][kind]
             self._towers.condition(i, feasible > 0, FAIL_EVIDENCE)
@@ -218,7 +218,7 @@ class WorldModel:
             if self._towers.observe(i, obs):
                 self._tower_t[i] = det.t
                 self._tower_seen[i] = det.t
-                self._infer_site_events(i, det.t)
+                self._infer_site_events(i, obs.visible, det.t)
         if det.pedestal is not None and det.t >= self._pedestal_t:
             self._ws.pedestal = np.array(det.pedestal.probs, dtype=float)
             self._pedestal_t = det.t
@@ -263,23 +263,28 @@ class WorldModel:
 
     # ---------- 对手：事件推断 ----------
 
-    def _site_summary(self, i):
-        tb = self._towers
-        return (tb.expected_blocks(i, self.opp), float(tb.p_top(self.opp)[i]), float(tb.p_top(self.team)[i]))
+    def _infer_site_events(self, i, visible, t):
+        """看得见的层变成对方颜色，即推断为对手的动作。
 
-    def _infer_site_events(self, i, t):
-        """对比该塔位上次观测后的期望：对方颜色地块 / 塔顶增加即推断为对手的动作。"""
-        blocks0, top0, mine0 = self._confirmed[i]
-        blocks1, top1, mine1 = summary = self._site_summary(i)
-        self._confirmed[i] = summary
-        n = int(round(blocks1 - blocks0)) if blocks1 - blocks0 > EVENT_THRESHOLD else 0
+        只露出一部分的层要几帧才看清，所以基准只在推断出事件时上移，逐帧的小增量才不会漏掉事件。
+        没看到的层不参与：那里的概率变化只是预测。
+        """
+        before, now = self._confirmed[i], self._towers.p_layers(i)
+        (opp0, mine0), (opp1, mine1) = (before[self.opp], before[self.team]), (now[self.opp], now[self.team])
+        flipped = mine0[2] >= 0.5                  # 原来是本方塔顶 → 翻转
+        new = [v > 0 and q - p > EVENT_THRESHOLD for v, p, q in zip(visible, opp0, opp1)]
+        for k, v in enumerate(visible):
+            if v > 0:
+                opp0[k] = opp1[k] if new[k] else min(opp0[k], opp1[k])
+                mine0[k] = mine1[k] if new[k] else max(mine0[k], mine1[k])
+        n = new[0] + new[1]
         h = self._opp_holding
         if n > 0:
             h.blocks = _shift_blocks(h.blocks, -n)
             key = "place_middle_time" if self._towers.p_layers_at_least(i, 2) >= 0.5 and n == 1 else "place_base_time"
             self._on_event(("site", i), key, n, t)
-        if top1 - top0 > EVENT_THRESHOLD:
-            if mine0 >= 0.5:                       # 原来是本方塔顶 → 翻转
+        if new[2]:
+            if flipped:
                 self._on_event(("site", i), "flip_time", 1, t)
             else:                                  # 放塔顶，消耗一个天空块
                 h.top = 0.0
